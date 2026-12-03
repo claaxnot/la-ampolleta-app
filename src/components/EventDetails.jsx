@@ -60,7 +60,7 @@ function computeShiftTimestamps(dayObj, event) {
 /**
  * Determines whether an assignment still needs attendance confirmation by admin.
  */
-function isAssignmentConfirmed(assignment, log, attendanceControlEnabled) {
+export function isAssignmentConfirmed(assignment, log, attendanceControlEnabled) {
   if (!assignment || assignment.status === "Rechazado") return true;
   if (!attendanceControlEnabled) {
     return (

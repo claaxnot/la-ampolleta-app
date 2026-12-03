@@ -2,17 +2,19 @@ import React, { useState } from "react";
 import { supabase } from "../lib/supabase.js";
 import EventToolbar from "../components/EventToolbar.jsx";
 import EventModal from "../components/EventModal.jsx";
-import EventDetails from "../components/EventDetails.jsx";
+import EventDetails, { isAssignmentConfirmed } from "../components/EventDetails.jsx";
 import GlassCard from "../components/GlassCard.jsx";
 import { permissions } from "../lib/permissions.js";
 import { toast } from "react-hot-toast";
-import { Copy } from "lucide-react";
+import { Copy, ClockAlert } from "lucide-react";
 import { useSmartPolling } from "../hooks/useSmartPolling.js";
 import ClientLocationsModal from "../components/ClientLocationsModal.jsx";
 import { useClientLocations } from "../hooks/useClientLocations.js";
 
 export default function Events({ user }) {
   const [events, setEvents] = useState([]);
+  const [pendingCountsByEvent, setPendingCountsByEvent] = useState({});
+  const [onlyPendingAttendance, setOnlyPendingAttendance] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("");
@@ -63,12 +65,76 @@ export default function Events({ user }) {
 
   const fetchEvents = async (silent = false) => {
     if (!silent) setIsLoading(true);
-    const { data, error } = await supabase
-      .from('events')
-      .select('*')
-      .order('date', { ascending: true });
-    if (data) setEvents(data);
-    if (!silent) setIsLoading(false);
+    try {
+      const [eventsRes, daysRes, assignsRes, logsRes] = await Promise.all([
+        supabase.from('events').select('*').order('date', { ascending: true }),
+        supabase.from('event_days').select('id, event_id, date, status'),
+        supabase.from('event_assignments').select('id, event_id, event_day_id, staff_id, status'),
+        supabase.from('event_attendance_logs').select('assignment_id, event_id, event_day_id, worker_id, is_complete')
+      ]);
+
+      const eventsData = eventsRes.data || [];
+      setEvents(eventsData);
+
+      const dayById = {};
+      (daysRes.data || []).forEach((d) => {
+        dayById[d.id] = d;
+      });
+
+      const eventById = {};
+      eventsData.forEach((ev) => {
+        eventById[ev.id] = ev;
+      });
+
+      const logByAssignment = {};
+      const logByDayWorker = {};
+      (logsRes.data || []).forEach((l) => {
+        if (l.assignment_id) logByAssignment[l.assignment_id] = l;
+        logByDayWorker[`${l.event_day_id || 'legacy'}_${l.worker_id}`] = l;
+      });
+
+      const todayStr = new Date().toLocaleDateString("en-CA");
+      const counts = {};
+
+      (assignsRes.data || []).forEach((a) => {
+        if (!a.event_id || a.status === "Rechazado") return;
+        const ev = eventById[a.event_id];
+        if (!ev) return;
+
+        const evStatus = (ev.status || "").toLowerCase();
+        if (evStatus === "cancelado" || evStatus === "cancelled") return;
+
+        const dayObj = a.event_day_id ? dayById[a.event_day_id] : null;
+        const shiftDate = dayObj?.date || ev.date;
+        const shiftStatus = (dayObj?.status || ev.status || "").toLowerCase();
+        const isFinishedOrPast =
+          ["finalizado", "completado", "completed"].includes(shiftStatus) ||
+          (shiftDate && shiftDate <= todayStr);
+
+        if (!isFinishedOrPast) return;
+
+        const log =
+          logByAssignment[a.id] ||
+          logByDayWorker[`${a.event_day_id || "legacy"}_${a.staff_id}`] ||
+          null;
+
+        const normalizedAssign = { ...a, assignment_id: a.id, id: a.staff_id };
+        if (!isAssignmentConfirmed(normalizedAssign, log, ev.attendance_control_enabled)) {
+          counts[a.event_id] = (counts[a.event_id] || 0) + 1;
+        }
+      });
+
+      setPendingCountsByEvent(counts);
+
+      const remainingPendingEvents = Object.values(counts).filter((c) => c > 0).length;
+      if (remainingPendingEvents === 0) {
+        setOnlyPendingAttendance(false);
+      }
+    } catch (err) {
+      console.error("Error fetching events and attendance counts:", err);
+    } finally {
+      if (!silent) setIsLoading(false);
+    }
   };
 
   React.useEffect(() => {
@@ -359,7 +425,10 @@ export default function Events({ user }) {
     setSelectedEvent(event);
     setDetailsOpen(true);
   };
-  const closeDetails = () => setDetailsOpen(false);
+  const closeDetails = () => {
+    setDetailsOpen(false);
+    fetchEvents(true);
+  };
 
   const handleDelete = async (id) => {
     if (!rolePermissions.canDelete) return;
@@ -368,6 +437,10 @@ export default function Events({ user }) {
       if (!error) fetchEvents();
     }
   };
+
+  // Totales de eventos y turnos pendientes de confirmación de asistencia
+  const pendingEventsCount = Object.values(pendingCountsByEvent).filter((c) => c > 0).length;
+  const pendingTurnsCount = Object.values(pendingCountsByEvent).reduce((acc, c) => acc + c, 0);
 
   // 1. Obtener lista inteligente de AÑOS que tienen eventos (+ el año actual por defecto)
   const yearsWithEvents = [...new Set(events.map(e => e.date ? e.date.substring(0, 4) : ""))].filter(Boolean);
@@ -402,6 +475,10 @@ export default function Events({ user }) {
   const filteredEvents = events.filter((e) => {
     const matchesSearch = e.name.toLowerCase().includes(search.toLowerCase());
     const matchesFilter = filter ? e.status.toLowerCase() === filter : true;
+
+    if (onlyPendingAttendance) {
+      return matchesSearch && matchesFilter && (pendingCountsByEvent[e.id] || 0) > 0;
+    }
     
     // Filtro por Año
     let matchesYear = true;
@@ -449,12 +526,41 @@ export default function Events({ user }) {
         canManageClients={user?.systemRole === "admin"}
         onManageClients={() => setIsClientModalOpen(true)} 
         selectedYear={selectedYear}
-        onYearChange={setSelectedYear}
+        onYearChange={(y) => {
+          setSelectedYear(y);
+          setOnlyPendingAttendance(false);
+        }}
         yearOptions={yearsWithEvents}
         selectedMonth={selectedMonth} 
-        onMonthChange={setSelectedMonth} 
+        onMonthChange={(m) => {
+          setSelectedMonth(m);
+          setOnlyPendingAttendance(false);
+        }}
         monthOptions={monthOptions}
+        pendingEventsCount={pendingEventsCount}
+        pendingTurnsCount={pendingTurnsCount}
+        onlyPendingAttendance={onlyPendingAttendance}
+        onTogglePendingAttendance={setOnlyPendingAttendance}
       />
+
+      {onlyPendingAttendance && (
+        <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <ClockAlert className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              Mostrando <strong className="text-amber-300">{filteredEvents.length} evento(s)</strong> con turnos/asistencias pendientes de confirmación (todos los meses). Haz clic en el nombre o en el indicador para confirmar.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOnlyPendingAttendance(false)}
+            className="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-bold transition-colors"
+          >
+            Volver al filtro por fecha
+          </button>
+        </div>
+      )}
+
       <div className="bg-black/40 backdrop-blur-3xl border border-white/10 rounded-3xl overflow-hidden shadow-[0_8px_32px_0_rgba(0,0,0,0.5)] relative z-10 mt-6">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -469,10 +575,18 @@ export default function Events({ user }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-700/50 text-gray-200">
-              {filteredEvents.map((event) => (
+              {filteredEvents.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-sm text-gray-400 italic">
+                    {isLoading ? "Cargando eventos..." : "No hay eventos para los filtros seleccionados."}
+                  </td>
+                </tr>
+              ) : filteredEvents.map((event) => {
+                const eventPendingCount = pendingCountsByEvent[event.id] || 0;
+                return (
                 <tr key={event.id} className="hover:bg-gray-700/20 transition-colors group">
                   <td className="p-4 pl-6">
-                    <p className="font-semibold text-white group-hover:text-accent transition-colors" onClick={() => openDetails(event)}>{event.name}</p>
+                    <p className="font-semibold text-white group-hover:text-accent transition-colors cursor-pointer" onClick={() => openDetails(event)}>{event.name}</p>
                   </td>
                   <td className="p-4 font-medium text-gray-300">{event.client}</td>
                   <td className="p-4">
@@ -481,7 +595,20 @@ export default function Events({ user }) {
                   </td>
                   <td className="p-4 text-sm text-gray-300">{event.location}</td>
                   <td className="p-4">
-                    <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border ${getStatusColor(event.status)}`}>{event.status}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border ${getStatusColor(event.status)}`}>{event.status}</span>
+                      {eventPendingCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openDetails(event)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 transition-colors"
+                          title="Faltan asistencias por confirmar. Haz clic para revisar y confirmar."
+                        >
+                          <ClockAlert className="w-3 h-3 text-amber-400" />
+                          <span>{eventPendingCount} sin confirmar</span>
+                        </button>
+                      )}
+                    </div>
                   </td>
                   <td className="p-4 flex items-center gap-3">
                     <button 
@@ -511,7 +638,8 @@ export default function Events({ user }) {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

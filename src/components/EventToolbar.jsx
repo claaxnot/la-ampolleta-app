@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { motion } from "framer-motion";
-import { Search, Plus, Building2 } from "lucide-react";
+import { Search, Plus, Building2, ClockAlert, X } from "lucide-react";
 import Button from "./Button.jsx";
 
 /**
@@ -25,7 +25,11 @@ export default function EventToolbar({
   yearOptions = [],
   selectedMonth, 
   onMonthChange,
-  monthOptions = []
+  monthOptions = [],
+  pendingEventsCount = 0,
+  pendingTurnsCount = 0,
+  onlyPendingAttendance = false,
+  onTogglePendingAttendance
 }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
@@ -64,7 +68,34 @@ export default function EventToolbar({
         </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row gap-4 items-center w-full xl:w-auto ml-auto">
+      <div className="flex flex-wrap gap-3 items-center w-full xl:w-auto xl:justify-end ml-auto">
+        {/* Filtro rápido + contador de eventos con asistencia pendiente (oculto si es 0) */}
+        {(pendingEventsCount > 0 || onlyPendingAttendance) && (
+          <button
+            type="button"
+            onClick={() => onTogglePendingAttendance && onTogglePendingAttendance(!onlyPendingAttendance)}
+            title={`${pendingEventsCount} evento(s) (${pendingTurnsCount} turno(s)) sin confirmar asistencia. Clic para ${onlyPendingAttendance ? 'mostrar todos' : 'filtrar pendientes'}.`}
+            className={`w-full sm:w-auto px-3.5 py-2 rounded-xl text-xs font-bold transition-all border flex items-center justify-center gap-2 shrink-0 ${
+              onlyPendingAttendance
+                ? "bg-amber-500 text-gray-950 border-amber-400 shadow-lg shadow-amber-500/20"
+                : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35"
+            }`}
+          >
+            <ClockAlert className={`w-4 h-4 shrink-0 ${onlyPendingAttendance ? "text-gray-950" : "text-amber-400"}`} />
+            <span>Sin confirmar</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[11px] font-extrabold leading-none ${
+                onlyPendingAttendance
+                  ? "bg-gray-950/20 text-gray-950"
+                  : "bg-amber-500/30 text-amber-200"
+              }`}
+            >
+              {pendingEventsCount}
+            </span>
+            {onlyPendingAttendance && <X className="w-3.5 h-3.5 ml-0.5" />}
+          </button>
+        )}
+
         {/* Filtro por Año */}
         <div className="flex items-center space-x-2 w-full sm:w-auto">
           <span className="text-gray-300 text-sm font-semibold whitespace-nowrap shrink-0">Año:</span>
