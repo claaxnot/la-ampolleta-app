@@ -569,17 +569,29 @@ export default function Finanzas() {
           await supabase.from("worker_invoice_batch_items").insert(batchItems);
         }
 
-        // B. Actualizar asignaciones individuales
-        const assignmentIds = pendingAssignments.map(a => a.id);
-        await supabase
-          .from("event_assignments")
-          .update({
-            invoice_received: true,
-            invoice_number: invoice.invoice_number,
-            invoice_received_at: new Date().toISOString(),
-            invoice_amount: Math.round(invoice.invoice_amount / pendingAssignments.length) // prorrateado
-          })
-          .in("id", assignmentIds);
+        // B. Actualizar asignaciones individuales prorrateando proporcionalmente según la tarifa de cada turno
+        const receivedAtIso = new Date().toISOString();
+        for (const a of pendingAssignments) {
+          const rawMonto = a.profiles?.monto_transferencia;
+          const parsedMonto = rawMonto ? parseFloat(rawMonto) : NaN;
+          const defaultRate = !isNaN(parsedMonto) ? parsedMonto : 25000;
+          const rawCustom = a.custom_rate;
+          const parsedCustom = rawCustom ? parseFloat(rawCustom) : NaN;
+          const rate = !isNaN(parsedCustom) ? parsedCustom : defaultRate;
+
+          const propRatio = totalPendingLiquid > 0 ? rate / totalPendingLiquid : 1 / pendingAssignments.length;
+          const propAmount = Math.round((invoice.invoice_amount || 0) * propRatio);
+
+          await supabase
+            .from("event_assignments")
+            .update({
+              invoice_received: true,
+              invoice_number: invoice.invoice_number,
+              invoice_received_at: receivedAtIso,
+              invoice_amount: propAmount
+            })
+            .eq("id", a.id);
+        }
 
         // C. Insertar notificación para el trabajador
         try {
@@ -1345,11 +1357,14 @@ export default function Finanzas() {
         .from("event_attendance_logs")
         .select("*");
 
+      const attByAssignment = {};
       const attMap = {};
       if (attLogs) {
         attLogs.forEach(log => {
-          // Si el registro de asistencia tiene event_day_id, lo indexamos usando ese id.
-          // Si es un log antiguo (legacy), usamos la combinación event_id-worker_id.
+          if (log.assignment_id) {
+            attByAssignment[log.assignment_id] = log;
+          }
+          // Fallback por event_day_id-worker_id o legacy event_id-worker_id
           const key = log.event_day_id ? `${log.event_day_id}-${log.worker_id}` : `${log.event_id}-${log.worker_id}`;
           attMap[key] = log;
         });
@@ -1469,9 +1484,9 @@ export default function Finanzas() {
             }
           }
 
-          // Indexar log de asistencia por event_day_id o en su defecto por parent event_id
+          // Indexar log de asistencia prioritariamente por assignment_id, con fallback por event_day_id / event_id
           const attKey = a.event_day_id ? `${a.event_day_id}-${a.profiles?.id}` : `${parent.id}-${a.profiles?.id}`;
-          const attLog = attMap[attKey];
+          const attLog = attByAssignment[a.id] || attMap[attKey];
 
           return {
             id: a.id,
@@ -1805,6 +1820,43 @@ export default function Finanzas() {
     }
   };
 
+  const mapExcelEventDetailRow = (p) => ({
+    "Nombre Staff": p.staff_name,
+    "RUT Staff": p.staff_rut,
+    "Correo": p.staff_email,
+    "Rol Staff": p.staff_role,
+    "Evento": p.event_name,
+    "Turno": p.shift_label || "Jornada única",
+    "Fecha Evento": p.event_date,
+    "Monto Honorario": p.monto,
+    "Estado Pago": p.status,
+    "Banco Destino": p.banco_name,
+    "Cuenta Destino": p.cuenta_destino || "No registrada",
+    "Glosa": p.glosa_transferencia || "",
+    "Mensaje": p.mensaje_beneficiario || ""
+  });
+
+  const mapExcelInvoiceDetailRow = (p) => {
+    const rate = parseFloat(retentionRateSetting || 15.25);
+    const brutoEsperado = Math.round(p.monto / (1 - (rate / 100)));
+    const retencionEstimada = brutoEsperado - p.monto;
+
+    return {
+      "Trabajador": p.staff_name,
+      "RUT": p.staff_rut,
+      "Evento": p.event_name,
+      "Turno": p.shift_label || "Jornada única",
+      "Fecha Evento": p.event_date,
+      "Monto Líquido (CLP)": p.monto,
+      "Requiere Boleta": p.invoice_required ? "Sí" : "No",
+      "Estado Boleta Evento": p.invoice_required ? (p.invoice_received ? "Cubierto por Lote" : "Pendiente") : "Exento",
+      "Bruto Proporcional": p.invoice_required ? brutoEsperado : "N/A",
+      "Retención Proporcional": p.invoice_required ? retencionEstimada : "N/A",
+      "Número Boleta Asociada": p.invoice_number || "N/A",
+      "Fecha Validación": p.invoice_received_at ? new Date(p.invoice_received_at).toLocaleDateString("es-CL") : "N/A"
+    };
+  };
+
   // Generador de nómina bancaria chilena en formato Excel (3 Hojas)
   const handleDownloadNomina = async () => {
     if (selectedIds.length === 0) {
@@ -1869,20 +1921,7 @@ export default function Finanzas() {
       });
 
       // 2. HOJA 2: DESGLOSE COMPLETO POR EVENTO (Solo eventos elegibles, manteniendo compatibilidad)
-      const dataDesglose = eligibleEventPayments.map(p => ({
-        "Nombre Staff": p.staff_name,
-        "RUT Staff": p.staff_rut,
-        "Correo": p.staff_email,
-        "Rol Staff": p.staff_role,
-        "Evento": p.event_name,
-        "Fecha Evento": p.event_date,
-        "Monto Honorario": p.monto,
-        "Estado Pago": p.status,
-        "Banco Destino": p.banco_name,
-        "Cuenta Destino": p.cuenta_destino || "No registrada",
-        "Glosa": p.glosa_transferencia || "",
-        "Mensaje": p.mensaje_beneficiario || ""
-      }));
+      const dataDesglose = eligibleEventPayments.map(mapExcelEventDetailRow);
 
       // 3. HOJA 3: DETALLE VIÁTICOS
       const selectedExpenseIds = eligibleExpensePayments.map(p => p.expense_id);
@@ -1986,25 +2025,7 @@ export default function Finanzas() {
       });
 
       // 5. HOJA 5: DETALLE BOLETA EVENTOS (Trazabilidad completa)
-      const dataDetalleBoletaEventos = selectedEventPayments.map(p => {
-        const rate = parseFloat(retentionRateSetting || 15.25);
-        const brutoEsperado = Math.round(p.monto / (1 - (rate / 100)));
-        const retencionEstimada = brutoEsperado - p.monto;
-
-        return {
-          "Trabajador": p.staff_name,
-          "RUT": p.staff_rut,
-          "Evento": p.event_name,
-          "Fecha Evento": p.event_date,
-          "Monto Líquido (CLP)": p.monto,
-          "Requiere Boleta": p.invoice_required ? "Sí" : "No",
-          "Estado Boleta Evento": p.invoice_required ? (p.invoice_received ? "Cubierto por Lote" : "Pendiente") : "Exento",
-          "Bruto Proporcional": p.invoice_required ? brutoEsperado : "N/A",
-          "Retención Proporcional": p.invoice_required ? retencionEstimada : "N/A",
-          "Número Boleta Asociada": p.invoice_number || "N/A",
-          "Fecha Validación": p.invoice_received_at ? new Date(p.invoice_received_at).toLocaleDateString("es-CL") : "N/A"
-        };
-      });
+      const dataDetalleBoletaEventos = selectedEventPayments.map(mapExcelInvoiceDetailRow);
 
       const workbook = XLSX.utils.book_new();
 
@@ -2153,20 +2174,7 @@ export default function Finanzas() {
       });
 
       // 2. HOJA 2: DESGLOSE COMPLETO POR EVENTO
-      const dataDesglose = eligibleEventPayments.map(p => ({
-        "Nombre Staff": p.staff_name,
-        "RUT Staff": p.staff_rut,
-        "Correo": p.staff_email,
-        "Rol Staff": p.staff_role,
-        "Evento": p.event_name,
-        "Fecha Evento": p.event_date,
-        "Monto Honorario": p.monto,
-        "Estado Pago": p.status,
-        "Banco Destino": p.banco_name,
-        "Cuenta Destino": p.cuenta_destino || "No registrada",
-        "Glosa": p.glosa_transferencia || "",
-        "Mensaje": p.mensaje_beneficiario || ""
-      }));
+      const dataDesglose = eligibleEventPayments.map(mapExcelEventDetailRow);
 
       // 3. HOJA 3: DETALLE VIÁTICOS
       const selectedExpenseIds = eligibleExpensePayments.map(p => p.expense_id);
@@ -2270,25 +2278,7 @@ export default function Finanzas() {
       });
 
       // 5. HOJA 5: DETALLE BOLETA EVENTOS (Trazabilidad completa)
-      const dataDetalleBoletaEventos = selectedEventPayments.map(p => {
-        const rate = parseFloat(retentionRateSetting || 15.25);
-        const brutoEsperado = Math.round(p.monto / (1 - (rate / 100)));
-        const retencionEstimada = brutoEsperado - p.monto;
-
-        return {
-          "Trabajador": p.staff_name,
-          "RUT": p.staff_rut,
-          "Evento": p.event_name,
-          "Fecha Evento": p.event_date,
-          "Monto Líquido (CLP)": p.monto,
-          "Requiere Boleta": p.invoice_required ? "Sí" : "No",
-          "Estado Boleta Evento": p.invoice_required ? (p.invoice_received ? "Cubierto por Lote" : "Pendiente") : "Exento",
-          "Bruto Proporcional": p.invoice_required ? brutoEsperado : "N/A",
-          "Retención Proporcional": p.invoice_required ? retencionEstimada : "N/A",
-          "Número Boleta Asociada": p.invoice_number || "N/A",
-          "Fecha Validación": p.invoice_received_at ? new Date(p.invoice_received_at).toLocaleDateString("es-CL") : "N/A"
-        };
-      });
+      const dataDetalleBoletaEventos = selectedEventPayments.map(mapExcelInvoiceDetailRow);
 
       const workbook = XLSX.utils.book_new();
 
