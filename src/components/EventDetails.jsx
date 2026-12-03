@@ -232,7 +232,7 @@ export default function EventDetails({ event, isOpen, onClose }) {
             status,
             custom_rate,
             event_day_id,
-            profiles:staff_id (name, role)
+            profiles:staff_id (name, role, monto_transferencia)
           `)
           .eq("event_id", event.id),
         supabase
@@ -247,6 +247,7 @@ export default function EventDetails({ event, isOpen, onClose }) {
         id: d.staff_id,
         status: d.status,
         custom_rate: d.custom_rate,
+        base_rate: d.profiles?.monto_transferencia || null,
         event_day_id: d.event_day_id,
         name: d.profiles?.name || "Desconocido",
         role: d.profiles?.role || ""
@@ -778,7 +779,11 @@ export default function EventDetails({ event, isOpen, onClose }) {
               {statusLabel}
             </span>
             <span className="px-2 py-0.5 rounded-full border border-emerald-500/20 bg-emerald-500/10 text-emerald-400 text-[10px] font-black font-mono">
-              Liq: ${s.custom_rate && parseFloat(s.custom_rate) > 0 ? parseFloat(s.custom_rate).toLocaleString("es-CL") : "25.000"}
+              Liq: ${(() => {
+                const customVal = s.custom_rate && parseFloat(s.custom_rate) > 0 ? parseFloat(s.custom_rate) : null;
+                const baseVal = s.base_rate && parseFloat(s.base_rate) > 0 ? parseFloat(s.base_rate) : 25000;
+                return (customVal ?? baseVal).toLocaleString("es-CL");
+              })()}
             </span>
             {canEditAttendance && !isEditing && (
               <button

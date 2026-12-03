@@ -145,6 +145,13 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
   const [isLoadingAvailability, setIsLoadingAvailability] = useState(false);
   const [isSubmittingForm, setIsSubmittingForm] = useState(false);
   const [customRates, setCustomRates] = useState({});
+  const [fullDayRates, setFullDayRates] = useState({});
+
+  const isFullDayShift = (day) => {
+    if (!day) return false;
+    const label = (day.notes || "").trim().toLowerCase();
+    return label.includes("completo");
+  };
 
   const [days, setDays] = useState([
     { date: "", time: "10:00", end_time: "18:00", ends_next_day: false, call_time: "", setup_time: "", status: "Planificado", notes: "" }
@@ -557,23 +564,33 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
             supabase.from('event_assignments').select('staff_id, event_day_id, custom_rate').eq('event_id', targetIdForAssignments).then(({ data: assignData }) => {
               if (assignData) {
                 setValue("staffIds", [...new Set(assignData.map(a => a.staff_id))]);
-                const rates = {};
+                const normalRatesMap = {};
+                const fullRatesMap = {};
                 const sDays = {};
 
                 assignData.forEach(a => {
-                  if (a.custom_rate !== null && a.custom_rate !== undefined) {
-                    rates[a.staff_id] = String(a.custom_rate);
+                  const dayIdx = a.event_day_id
+                    ? loadedDays.findIndex(d => d.id === a.event_day_id)
+                    : (loadedDays.length === 1 ? 0 : -1);
+
+                  if (dayIdx !== -1) {
+                    if (!sDays[a.staff_id]) sDays[a.staff_id] = [];
+                    sDays[a.staff_id].push(dayIdx);
                   }
-                  if (a.event_day_id) {
-                    const dayIdx = loadedDays.findIndex(d => d.id === a.event_day_id);
-                    if (dayIdx !== -1) {
-                      if (!sDays[a.staff_id]) sDays[a.staff_id] = [];
-                      sDays[a.staff_id].push(dayIdx);
+
+                  if (a.custom_rate !== null && a.custom_rate !== undefined) {
+                    const rateStr = String(Math.round(Number(a.custom_rate)));
+                    const isFull = dayIdx !== -1 && isFullDayShift(loadedDays[dayIdx]);
+                    if (isFull) {
+                      fullRatesMap[a.staff_id] = rateStr;
+                    } else {
+                      normalRatesMap[a.staff_id] = rateStr;
                     }
                   }
                 });
 
-                setCustomRates(rates);
+                setCustomRates(normalRatesMap);
+                setFullDayRates(fullRatesMap);
                 setStaffDays(sDays);
               }
             });
@@ -582,6 +599,7 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
       } else {
         prevInitialClientRef.current = "";
         setCustomRates({});
+        setFullDayRates({});
         setStaffDays({});
         setConsolidateAccountingMonth(true);
         const defaultDay = {
@@ -625,7 +643,35 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
     const eventData = { ...data };
     if (initialData?.id) eventData.id = initialData.id;
     eventData.staffIds = data.staffIds || [];
-    eventData.customRates = customRates;
+
+    // Resolver tarifas por jornada (${staffId}_${dayIdx}) diferenciando Turno Normal vs Turno Completo (x2 por defecto)
+    const resolvedCustomRates = {};
+    eventData.staffIds.forEach((staffId) => {
+      const staff = dbStaff.find((s) => s.id === staffId);
+      const baseline = staff?.monto_transferencia ? parseInt(staff.monto_transferencia, 10) : 25000;
+
+      const rawNormal = customRates[staffId];
+      const hasNormalOverride = rawNormal !== undefined && rawNormal !== "" && !Number.isNaN(Number(rawNormal));
+      const effectiveNormal = hasNormalOverride ? parseInt(rawNormal, 10) : baseline;
+
+      const rawFull = fullDayRates[staffId];
+      const hasFullOverride = rawFull !== undefined && rawFull !== "" && !Number.isNaN(Number(rawFull));
+      const effectiveFullDay = hasFullOverride ? parseInt(rawFull, 10) : effectiveNormal * 2;
+
+      const assignedIdxs = staffDays[staffId] && staffDays[staffId].length > 0
+        ? staffDays[staffId]
+        : days.map((_, idx) => idx);
+
+      assignedIdxs.forEach((dayIdx) => {
+        if (isFullDayShift(days[dayIdx])) {
+          resolvedCustomRates[`${staffId}_${dayIdx}`] = String(effectiveFullDay);
+        } else if (hasNormalOverride) {
+          resolvedCustomRates[`${staffId}_${dayIdx}`] = String(effectiveNormal);
+        }
+      });
+    });
+
+    eventData.customRates = resolvedCustomRates;
     eventData.isAdvancedActive = showAdvanced;
     eventData.consolidate_accounting_month = consolidateAccountingMonth;
 
@@ -708,6 +754,11 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
           const copy = { ...prev };
           delete copy[id];
           delete copy[`${id}_${safeShiftTab}`];
+          return copy;
+        });
+        setFullDayRates(prev => {
+          const copy = { ...prev };
+          delete copy[id];
           return copy;
         });
       } else {
@@ -918,6 +969,11 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
                                 {day.notes && (
                                   <span className="text-xs text-gray-300 font-semibold truncate max-w-[150px] sm:max-w-none">
                                     • {day.notes}
+                                  </span>
+                                )}
+                                {isFullDayShift(day) && (
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold">
+                                    Tarifa x2 por defecto
                                   </span>
                                 )}
                               </div>
@@ -1532,36 +1588,100 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
                           </h4>
                           <span className="text-[10px] text-gray-400">Puedes ajustar los turnos y tarifas por persona</span>
                         </div>
-                        <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
+                        <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
                           {selectedStaffIds.map(id => {
                             const staff = dbStaff.find(s => s.id === id);
                             if (!staff) return null;
                             const baseline = staff.monto_transferencia ? parseInt(staff.monto_transferencia, 10) : 25000;
                             const assignedDaysList = staffDays[id] || [];
+                            const effectiveDaysList = assignedDaysList.length > 0 ? assignedDaysList : days.map((_, idx) => idx);
+                            const hasFullDayShifts = effectiveDaysList.some(dayIdx => isFullDayShift(days[dayIdx]));
+                            const hasNormalShifts = effectiveDaysList.some(dayIdx => !isFullDayShift(days[dayIdx]));
+
+                            const rawNormal = customRates[id];
+                            const hasNormalOverride = rawNormal !== undefined && rawNormal !== "" && !Number.isNaN(Number(rawNormal));
+                            const effectiveNormal = hasNormalOverride ? parseInt(rawNormal, 10) : baseline;
+                            const defaultFullDay = effectiveNormal * 2;
+
+                            const rawFull = fullDayRates[id];
+                            const hasFullOverride = rawFull !== undefined && rawFull !== "" && !Number.isNaN(Number(rawFull));
+                            const effectiveFullDay = hasFullOverride ? parseInt(rawFull, 10) : defaultFullDay;
 
                             return (
                               <div key={id} className="bg-gray-900/40 p-3 rounded-lg border border-white/5 space-y-2.5">
-                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex flex-wrap items-start justify-between gap-3">
                                   <div className="flex items-center gap-2 min-w-0">
-                                    <img src={staff.avatar || "https://ui-avatars.com/api/?name=" + staff.name} alt="" className="w-5 h-5 rounded-full shrink-0" />
+                                    <img src={staff.avatar || "https://ui-avatars.com/api/?name=" + staff.name} alt="" className="w-6 h-6 rounded-full shrink-0" />
                                     <div className="flex flex-col min-w-0">
-                                      <span className="text-[11px] font-semibold text-gray-200 truncate">{staff.name}</span>
-                                      <span className="text-[9px] text-gray-400 font-medium">Tarifa base: $${baseline.toLocaleString('es-CL')}</span>
+                                      <span className="text-xs font-semibold text-gray-200 truncate">{staff.name}</span>
+                                      <span className="text-[10px] text-gray-400 font-medium">
+                                        Tarifa base: ${baseline.toLocaleString('es-CL')}
+                                      </span>
                                     </div>
                                   </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <span className="text-[10px] text-gray-400">Tarifa por turno:</span>
-                                    <CurrencyInputCLP
-                                      compact
-                                      placeholder={String(baseline)}
-                                      value={customRates[id] || ""}
-                                      onChange={(val) => {
-                                        setCustomRates(prev => ({
-                                          ...prev,
-                                          [id]: val
-                                        }));
-                                      }}
-                                    />
+
+                                  <div className="flex flex-wrap items-center gap-3 ml-auto">
+                                    {hasNormalShifts && (
+                                      <div className="flex flex-col items-end gap-0.5">
+                                        <span className="text-[10px] text-gray-400 font-semibold">
+                                          {hasFullDayShifts ? "Tarifa turno normal:" : "Tarifa por turno:"}
+                                        </span>
+                                        <CurrencyInputCLP
+                                          compact
+                                          placeholder={baseline.toLocaleString("es-CL")}
+                                          value={customRates[id] ?? ""}
+                                          onChange={(val) => {
+                                            setCustomRates(prev => ({
+                                              ...prev,
+                                              [id]: val
+                                            }));
+                                          }}
+                                        />
+                                      </div>
+                                    )}
+
+                                    {hasFullDayShifts && (
+                                      <div className="flex flex-col items-end gap-0.5">
+                                        <span className="text-[10px] text-emerald-400 font-bold flex items-center gap-1">
+                                          <span>Tarifa Turno Completo:</span>
+                                          <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                                            x2
+                                          </span>
+                                        </span>
+                                        <CurrencyInputCLP
+                                          compact
+                                          placeholder={defaultFullDay.toLocaleString("es-CL")}
+                                          value={fullDayRates[id] ?? ""}
+                                          onChange={(val) => {
+                                            setFullDayRates(prev => ({
+                                              ...prev,
+                                              [id]: val
+                                            }));
+                                          }}
+                                          className="border-emerald-500/40 focus:border-emerald-400 text-emerald-200"
+                                        />
+                                        {hasFullOverride && effectiveFullDay !== defaultFullDay ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setFullDayRates(prev => {
+                                                const copy = { ...prev };
+                                                delete copy[id];
+                                                return copy;
+                                              });
+                                            }}
+                                            className="text-[9px] text-amber-400 hover:text-amber-300 underline font-semibold"
+                                            title="Restablecer al doble automático"
+                                          >
+                                            Usar x2 (${defaultFullDay.toLocaleString('es-CL')})
+                                          </button>
+                                        ) : (
+                                          <span className="text-[9px] text-emerald-400/80 font-medium">
+                                            Auto x2: ${defaultFullDay.toLocaleString('es-CL')}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
 
@@ -1573,6 +1693,7 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
                                         const isAssigned = assignedDaysList.includes(dayIdx);
                                         const shiftName = day.notes || `Jornada ${dayIdx + 1}`;
                                         const timeStr = day.time ? `${day.time}-${day.end_time || ''}` : '';
+                                        const isFull = isFullDayShift(day);
                                         return (
                                           <button
                                             key={dayIdx}
@@ -1584,12 +1705,21 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
                                                 const updated = { ...prev, [id]: next };
                                                 const all = Object.keys(updated).filter(sId => (updated[sId] || []).length > 0);
                                                 setValue("staffIds", all, { shouldDirty: true, shouldValidate: true });
+                                                if (next.length === 0) {
+                                                  setFullDayRates(fPrev => {
+                                                    const copy = { ...fPrev };
+                                                    delete copy[id];
+                                                    return copy;
+                                                  });
+                                                }
                                                 return updated;
                                               });
                                             }}
                                             className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-all border flex items-center gap-1 ${
                                               isAssigned
-                                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                                ? isFull
+                                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                                  : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                                                 : 'bg-white/5 text-gray-500 border-white/5 hover:bg-white/10'
                                             }`}
                                             title={isAssigned ? "Asignado (Clic para desasignar)" : "No asignado (Clic para asignar)"}
@@ -1597,6 +1727,7 @@ export default function EventModal({ isOpen, onClose, onSubmit, initialData: raw
                                             <span>{isAssigned ? "✓" : "+"}</span>
                                             <span>{shiftName}</span>
                                             <span className="opacity-70 text-[9px]">({timeStr})</span>
+                                            {isFull && <span className="text-[8px] px-1 rounded bg-emerald-500/25 text-emerald-200 font-extrabold">x2</span>}
                                           </button>
                                         );
                                       })}
