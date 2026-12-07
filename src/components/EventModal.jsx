@@ -168,12 +168,35 @@ export default function EventModal({
   const [isSubmittingForm, setIsSubmittingForm] = useState(false);
   const [customRates, setCustomRates] = useState({});
   const [fullDayRates, setFullDayRates] = useState({});
+  const [customLabelRates, setCustomLabelRates] = useState({});
 
-  const isFullDayShift = (day) => {
-    if (!day) return false;
-    const label = (day.notes || "").trim().toLowerCase();
-    return label.includes("completo");
+  const getShiftRateGroup = (day) => {
+    const rawLabel = (day?.notes || "").trim();
+    const normalized = rawLabel.toLowerCase().replace(/\s+/g, " ");
+
+    if (!normalized) {
+      return { type: "normal", key: "normal", label: "Turno AM / PM" };
+    }
+    if (normalized.includes("completo")) {
+      return { type: "full", key: "full", label: "Turno Completo" };
+    }
+    // Agrupar exclusivamente Turno AM y Turno PM en la tarifa normal compartida
+    if (/^(?:(?:turno|jornada)\s+)?(am|pm)(?:\s+\d+)?$/i.test(normalized)) {
+      return { type: "normal", key: "normal", label: "Turno AM / PM" };
+    }
+    // Etiquetas genéricas autogeneradas sin nombre personalizado (ej. "Día 2", "Turno 3")
+    if (/^(?:día|dia|turno|jornada)\s*\d+$/i.test(normalized)) {
+      return { type: "normal", key: "normal", label: "Turno AM / PM" };
+    }
+    // Turno personalizado: cada nombre distinto mantiene su propia tarifa agrupada por nombre
+    return {
+      type: "custom",
+      key: `custom:${normalized}`,
+      label: rawLabel
+    };
   };
+
+  const isFullDayShift = (day) => getShiftRateGroup(day).type === "full";
 
   const [days, setDays] = useState([
     { date: "", time: "10:00", end_time: "18:00", ends_next_day: false, call_time: "", setup_time: "", status: "Planificado", notes: "" }
@@ -611,6 +634,7 @@ export default function EventModal({
                       setValue("staffIds", [...new Set(assignData.map(a => a.staff_id))]);
                       const normalRatesMap = {};
                       const fullRatesMap = {};
+                      const labelRatesMap = {};
                       const sDays = {};
 
                       assignData.forEach(a => {
@@ -625,9 +649,12 @@ export default function EventModal({
 
                         if (a.custom_rate !== null && a.custom_rate !== undefined) {
                           const rateStr = String(Math.round(Number(a.custom_rate)));
-                          const isFull = dayIdx !== -1 && isFullDayShift(loadedDays[dayIdx]);
-                          if (isFull) {
+                          const group = dayIdx !== -1 ? getShiftRateGroup(loadedDays[dayIdx]) : { type: "normal", key: "normal" };
+                          if (group.type === "full") {
                             fullRatesMap[a.staff_id] = rateStr;
+                          } else if (group.type === "custom") {
+                            if (!labelRatesMap[a.staff_id]) labelRatesMap[a.staff_id] = {};
+                            labelRatesMap[a.staff_id][group.key] = rateStr;
                           } else {
                             normalRatesMap[a.staff_id] = rateStr;
                           }
@@ -636,6 +663,7 @@ export default function EventModal({
 
                       setCustomRates(normalRatesMap);
                       setFullDayRates(fullRatesMap);
+                      setCustomLabelRates(labelRatesMap);
                       setStaffDays(sDays);
                     }
                   });
@@ -645,6 +673,7 @@ export default function EventModal({
           prevInitialClientRef.current = "";
           setCustomRates({});
           setFullDayRates({});
+          setCustomLabelRates({});
           setStaffDays({});
           setConsolidateAccountingMonth(true);
           const defaultDay = {
@@ -713,7 +742,8 @@ export default function EventModal({
     if (initialData?.id) eventData.id = initialData.id;
     eventData.staffIds = data.staffIds || [];
 
-    // Resolver tarifas por jornada (${staffId}_${dayIdx}) diferenciando Turno Normal vs Turno Completo (x2 por defecto)
+    // Resolver tarifas por jornada (${staffId}_${dayIdx}):
+    // 1) AM/PM (normal), 2) Turno Completo (x2 por defecto), 3) Personalizados agrupados por nombre exacto
     const resolvedCustomRates = {};
     eventData.staffIds.forEach((staffId) => {
       const staff = dbStaff.find((s) => s.id === staffId);
@@ -727,13 +757,22 @@ export default function EventModal({
       const hasFullOverride = rawFull !== undefined && rawFull !== "" && !Number.isNaN(Number(rawFull));
       const effectiveFullDay = hasFullOverride ? parseInt(rawFull, 10) : effectiveNormal * 2;
 
+      const staffCustomLabels = customLabelRates[staffId] || {};
+
       const assignedIdxs = staffDays[staffId] && staffDays[staffId].length > 0
         ? staffDays[staffId]
         : days.map((_, idx) => idx);
 
       assignedIdxs.forEach((dayIdx) => {
-        if (isFullDayShift(days[dayIdx])) {
+        const group = getShiftRateGroup(days[dayIdx]);
+        if (group.type === "full") {
           resolvedCustomRates[`${staffId}_${dayIdx}`] = String(effectiveFullDay);
+        } else if (group.type === "custom") {
+          const rawCustom = staffCustomLabels[group.key];
+          const hasCustomOverride = rawCustom !== undefined && rawCustom !== "" && !Number.isNaN(Number(rawCustom));
+          if (hasCustomOverride) {
+            resolvedCustomRates[`${staffId}_${dayIdx}`] = String(parseInt(rawCustom, 10));
+          }
         } else if (hasNormalOverride) {
           resolvedCustomRates[`${staffId}_${dayIdx}`] = String(effectiveNormal);
         }
@@ -813,6 +852,11 @@ export default function EventModal({
           return copy;
         });
         setFullDayRates(prev => {
+          const copy = { ...prev };
+          delete copy[id];
+          return copy;
+        });
+        setCustomLabelRates(prev => {
           const copy = { ...prev };
           delete copy[id];
           return copy;
@@ -1208,7 +1252,9 @@ export default function EventModal({
                         {days.map((day, idx) => {
                           const isSelected = safeShiftTab === idx;
                           const staffCount = Object.keys(staffDays).filter(stId => (staffDays[stId] || []).includes(idx)).length;
-                          const isFull = isFullDayShift(day);
+                          const shiftGroup = getShiftRateGroup(day);
+                          const isFull = shiftGroup.type === "full";
+                          const isCustomRateShift = shiftGroup.type === "custom";
                           const hasWarning = !day.date || (day.time && day.end_time && day.end_time <= day.time && !day.ends_next_day);
 
                           return (
@@ -1242,6 +1288,11 @@ export default function EventModal({
                                   {isFull && (
                                     <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-extrabold">
                                       x2
+                                    </span>
+                                  )}
+                                  {isCustomRateShift && (
+                                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-violet-500/20 text-violet-300 border border-violet-500/30 font-extrabold">
+                                      Tarifa aparte
                                     </span>
                                   )}
                                   {hasWarning && (
@@ -1286,6 +1337,11 @@ export default function EventModal({
                               {isFullDayShift(selectedDay) && (
                                 <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold">
                                   Tarifa x2 por defecto
+                                </span>
+                              )}
+                              {getShiftRateGroup(selectedDay).type === "custom" && (
+                                <span className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 border border-violet-500/30 text-[10px] font-extrabold">
+                                  Tarifa aparte por nombre
                                 </span>
                               )}
                             </div>
@@ -1692,8 +1748,17 @@ export default function EventModal({
                               const baseline = staff.monto_transferencia ? parseInt(staff.monto_transferencia, 10) : 25000;
                               const assignedDaysList = staffDays[id] || [];
                               const effectiveDaysList = assignedDaysList.length > 0 ? assignedDaysList : days.map((_, idx) => idx);
-                              const hasFullDayShifts = effectiveDaysList.some(dayIdx => isFullDayShift(days[dayIdx]));
-                              const hasNormalShifts = effectiveDaysList.some(dayIdx => !isFullDayShift(days[dayIdx]));
+                              const hasFullDayShifts = effectiveDaysList.some(dayIdx => getShiftRateGroup(days[dayIdx]).type === "full");
+                              const hasNormalShifts = effectiveDaysList.some(dayIdx => getShiftRateGroup(days[dayIdx]).type === "normal");
+
+                              const customGroupsMap = new Map();
+                              effectiveDaysList.forEach((dayIdx) => {
+                                const group = getShiftRateGroup(days[dayIdx]);
+                                if (group.type === "custom" && !customGroupsMap.has(group.key)) {
+                                  customGroupsMap.set(group.key, group);
+                                }
+                              });
+                              const customGroups = Array.from(customGroupsMap.values());
 
                               const rawNormal = customRates[id];
                               const hasNormalOverride = rawNormal !== undefined && rawNormal !== "" && !Number.isNaN(Number(rawNormal));
@@ -1703,6 +1768,8 @@ export default function EventModal({
                               const rawFull = fullDayRates[id];
                               const hasFullOverride = rawFull !== undefined && rawFull !== "" && !Number.isNaN(Number(rawFull));
                               const effectiveFullDay = hasFullOverride ? parseInt(rawFull, 10) : defaultFullDay;
+
+                              const staffLabelRates = customLabelRates[id] || {};
 
                               return (
                                 <div key={id} className="bg-gray-900/50 p-3 rounded-xl border border-white/10 space-y-2.5">
@@ -1721,11 +1788,11 @@ export default function EventModal({
                                       </div>
                                     </div>
 
-                                    <div className="flex flex-wrap items-center gap-2.5 ml-auto">
+                                    <div className="flex flex-wrap items-start gap-2.5 ml-auto">
                                       {hasNormalShifts && (
                                         <div className="flex flex-col items-end gap-0.5">
-                                          <span className="text-[10px] text-gray-400 font-semibold">
-                                            {hasFullDayShifts ? "Turno normal:" : "Tarifa por turno:"}
+                                          <span className="text-[10px] text-amber-300/90 font-semibold">
+                                            {(hasFullDayShifts || customGroups.length > 0) ? "Turno AM / PM:" : "Tarifa por turno:"}
                                           </span>
                                           <CurrencyInputCLP
                                             compact
@@ -1740,6 +1807,32 @@ export default function EventModal({
                                           />
                                         </div>
                                       )}
+
+                                      {customGroups.map((group) => (
+                                        <div key={group.key} className="flex flex-col items-end gap-0.5">
+                                          <span
+                                            className="text-[10px] text-violet-300 font-bold max-w-[140px] truncate"
+                                            title={group.label}
+                                          >
+                                            {group.label}:
+                                          </span>
+                                          <CurrencyInputCLP
+                                            compact
+                                            placeholder={baseline.toLocaleString("es-CL")}
+                                            value={staffLabelRates[group.key] ?? ""}
+                                            onChange={(val) => {
+                                              setCustomLabelRates(prev => ({
+                                                ...prev,
+                                                [id]: {
+                                                  ...(prev[id] || {}),
+                                                  [group.key]: val
+                                                }
+                                              }));
+                                            }}
+                                            className="border-violet-500/40 focus:border-violet-400 text-violet-200"
+                                          />
+                                        </div>
+                                      ))}
 
                                       {hasFullDayShifts && (
                                         <div className="flex flex-col items-end gap-0.5">
@@ -1823,6 +1916,11 @@ export default function EventModal({
                                                 delete copy[id];
                                                 return copy;
                                               });
+                                              setCustomLabelRates(cPrev => {
+                                                const copy = { ...cPrev };
+                                                delete copy[id];
+                                                return copy;
+                                              });
                                             }}
                                             className="text-red-400/80 hover:text-red-300"
                                           >
@@ -1836,7 +1934,9 @@ export default function EventModal({
                                           const isAssigned = assignedDaysList.includes(dayIdx);
                                           const shiftName = day.notes || `J${dayIdx + 1}`;
                                           const dateTag = day.date ? day.date.substring(5).split("-").reverse().join("/") : "";
-                                          const isFull = isFullDayShift(day);
+                                          const shiftGroup = getShiftRateGroup(day);
+                                          const isFull = shiftGroup.type === "full";
+                                          const isCustom = shiftGroup.type === "custom";
                                           return (
                                             <button
                                               key={dayIdx}
@@ -1854,6 +1954,11 @@ export default function EventModal({
                                                       delete copy[id];
                                                       return copy;
                                                     });
+                                                    setCustomLabelRates(cPrev => {
+                                                      const copy = { ...cPrev };
+                                                      delete copy[id];
+                                                      return copy;
+                                                    });
                                                   }
                                                   return updated;
                                                 });
@@ -1862,7 +1967,9 @@ export default function EventModal({
                                                 isAssigned
                                                   ? isFull
                                                     ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                                                    : "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                                                    : isCustom
+                                                      ? "bg-violet-500/20 text-violet-300 border-violet-500/40"
+                                                      : "bg-amber-500/20 text-amber-300 border-amber-500/40"
                                                   : "bg-white/5 text-gray-500 border-white/5 hover:bg-white/10"
                                               }`}
                                               title={`${shiftName} (${formatDateShort(day.date)} ${day.time || ""}-${day.end_time || ""})`}
