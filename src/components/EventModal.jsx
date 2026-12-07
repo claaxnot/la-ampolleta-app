@@ -45,10 +45,10 @@ const SHIFT_PRESETS = [
 ];
 
 const MODAL_TABS = [
-  { id: "general", label: "Datos Generales", icon: FileText },
-  { id: "shifts", label: "Jornadas y Turnos", icon: Calendar },
-  { id: "staff", label: "Personal y Tarifas", icon: Users },
-  { id: "attendance", label: "Asistencia y GPS", icon: MapPin }
+  { id: "general", label: "Datos Generales", shortLabel: "Datos", icon: FileText },
+  { id: "shifts", label: "Jornadas y Turnos", shortLabel: "Jornadas", icon: Calendar },
+  { id: "staff", label: "Personal y Tarifas", shortLabel: "Personal", icon: Users },
+  { id: "attendance", label: "Asistencia y GPS", shortLabel: "GPS", icon: MapPin }
 ];
 
 // Zod Schema tolerante y flexible para evitar bloqueos silenciosos
@@ -882,15 +882,15 @@ export default function EventModal({
             <GlassCard className="p-0 relative border border-white/10 shadow-2xl max-h-[92vh] flex flex-col overflow-hidden bg-[#0d121d]/95">
               <form onSubmit={handleFormSubmit} className="flex flex-col max-h-[92vh] min-h-0">
                 {/* STICKY HEADER + NAVIGATION TABS */}
-                <div className="px-5 pt-4 pb-3 sm:px-6 border-b border-white/10 bg-white/[0.02] shrink-0 space-y-3.5">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="flex items-center gap-3 min-w-0">
+                <div className="px-3.5 pt-3.5 pb-3 sm:px-6 sm:pt-4 border-b border-white/10 bg-white/[0.02] shrink-0 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                       <span className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
                         <Calendar className="w-5 h-5" />
                       </span>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-lg sm:text-xl font-black text-white tracking-tight">
+                          <h2 className="text-base sm:text-xl font-black text-white tracking-tight">
                             {initialData?.id ? "Editar Evento" : initialData?.isDuplicate ? "Duplicar Evento" : "Crear Nuevo Evento"}
                           </h2>
                           {eventStatusValue && (
@@ -899,7 +899,7 @@ export default function EventModal({
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-gray-400 truncate mt-0.5">
+                        <p className="text-[11px] sm:text-xs text-gray-400 truncate mt-0.5">
                           {eventNameValue || "Nuevo evento"}
                           {clientValue ? ` · ${clientValue}` : ""}
                           {` · ${days.length} ${days.length === 1 ? "jornada" : "jornadas"}`}
@@ -919,7 +919,7 @@ export default function EventModal({
                   </div>
 
                   {/* Section Tabs */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
                     {MODAL_TABS.map((tab, idx) => {
                       const Icon = tab.icon;
                       const isActive = activeTab === tab.id;
@@ -932,23 +932,24 @@ export default function EventModal({
                           key={tab.id}
                           type="button"
                           onClick={() => setActiveTab(tab.id)}
-                          className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border flex items-center justify-center gap-2 relative ${
+                          className={`px-2 sm:px-3 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all border flex items-center justify-center gap-1.5 sm:gap-2 min-w-0 relative ${
                             isActive
                               ? "bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-md ring-1 ring-amber-500/20"
                               : "bg-black/30 text-gray-400 border-white/5 hover:bg-white/5 hover:text-gray-200"
                           }`}
                         >
                           <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-amber-400" : "text-gray-500"}`} />
-                          <span className="truncate">{idx + 1}. {tab.label}</span>
+                          <span className="sm:hidden truncate">{idx + 1}. {tab.shortLabel}</span>
+                          <span className="hidden sm:inline truncate">{idx + 1}. {tab.label}</span>
                           {tab.id === "shifts" && (
-                            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold shrink-0 ${
                               isActive ? "bg-amber-400/25 text-amber-200" : "bg-white/10 text-gray-300"
                             }`}>
                               {days.length}
                             </span>
                           )}
                           {tab.id === "staff" && (
-                            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold shrink-0 ${
                               selectedStaffIds.length > 0
                                 ? isActive ? "bg-amber-400/25 text-amber-200" : "bg-emerald-500/20 text-emerald-300"
                                 : "bg-white/10 text-gray-400"
@@ -969,7 +970,7 @@ export default function EventModal({
                 </div>
 
                 {/* SCROLLABLE TAB BODY (All tabs stay mounted via hidden/block so RHF never loses inputs) */}
-                <div className="flex-1 overflow-y-auto custom-scrollbar p-5 sm:p-6 min-h-0">
+                <div className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar p-3.5 sm:p-6 min-h-0">
 
                   {/* ================= TAB 1: DATOS GENERALES ================= */}
                   <div className={activeTab === "general" ? "block space-y-5" : "hidden"}>
@@ -1203,7 +1204,7 @@ export default function EventModal({
                     {/* Master-Detail Split */}
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
                       {/* Left List: Compact Shift Cards */}
-                      <div className="lg:col-span-5 bg-black/25 border border-white/10 rounded-2xl p-3 space-y-2 max-h-[430px] overflow-y-auto custom-scrollbar">
+                      <div className="lg:col-span-5 bg-black/25 border border-white/10 rounded-2xl p-3 space-y-2 max-h-52 lg:max-h-[430px] overflow-y-auto custom-scrollbar">
                         {days.map((day, idx) => {
                           const isSelected = safeShiftTab === idx;
                           const staffCount = Object.keys(staffDays).filter(stId => (staffDays[stId] || []).includes(idx)).length;
@@ -1468,19 +1469,19 @@ export default function EventModal({
 
                   {/* ================= TAB 3: PERSONAL Y TARIFAS ================= */}
                   <div className={activeTab === "staff" ? "block space-y-4" : "hidden"}>
-                    {/* Active Shift Context Bar for Multi-Day Events (No horizontal scroll) */}
+                    {/* Active Shift Context Bar for Multi-Day Events (Responsive & No Overflow) */}
                     {days.length > 1 && (
-                      <div className="bg-black/30 p-3.5 rounded-2xl border border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[11px] font-extrabold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <div className="bg-black/30 p-3 sm:p-3.5 rounded-2xl border border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full lg:w-auto min-w-0">
+                          <span className="text-[11px] font-extrabold text-amber-300 uppercase tracking-wider flex items-center gap-1.5 shrink-0">
                             <Calendar className="w-3.5 h-3.5 text-amber-400" /> Turno activo:
                           </span>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 w-full lg:w-auto min-w-0">
                             <button
                               type="button"
                               disabled={safeShiftTab === 0}
                               onClick={() => setActiveShiftTab(prev => Math.max(0, prev - 1))}
-                              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-30 text-gray-300 border border-white/10 transition-colors"
+                              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 disabled:opacity-30 text-gray-300 border border-white/10 transition-colors shrink-0"
                               title="Turno anterior"
                             >
                               <ChevronLeft className="w-3.5 h-3.5" />
@@ -1488,7 +1489,7 @@ export default function EventModal({
                             <select
                               value={safeShiftTab}
                               onChange={(e) => setActiveShiftTab(parseInt(e.target.value, 10))}
-                              className="bg-gray-800 border border-amber-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-amber-200 focus:outline-none focus:border-amber-400"
+                              className="flex-1 min-w-0 w-full max-w-full bg-gray-800 border border-amber-500/40 rounded-xl px-2.5 py-2 text-xs font-bold text-amber-200 focus:outline-none focus:border-amber-400 truncate"
                             >
                               {days.map((d, dIdx) => {
                                 const shiftName = d.notes || `Jornada ${dIdx + 1}`;
@@ -1496,7 +1497,7 @@ export default function EventModal({
                                 const count = Object.keys(staffDays).filter(stId => (staffDays[stId] || []).includes(dIdx)).length;
                                 return (
                                   <option key={dIdx} value={dIdx}>
-                                    #{dIdx + 1} {shiftName} ({formatDateShort(d.date)} · {timeStr}) — {count} asignados
+                                    #{dIdx + 1} {shiftName} · {formatDateShort(d.date)} ({timeStr}) · {count} asig.
                                   </option>
                                 );
                               })}
@@ -1505,7 +1506,7 @@ export default function EventModal({
                               type="button"
                               disabled={safeShiftTab >= days.length - 1}
                               onClick={() => setActiveShiftTab(prev => Math.min(days.length - 1, prev + 1))}
-                              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-30 text-gray-300 border border-white/10 transition-colors"
+                              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 disabled:opacity-30 text-gray-300 border border-white/10 transition-colors shrink-0"
                               title="Siguiente turno"
                             >
                               <ChevronRight className="w-3.5 h-3.5" />
@@ -1513,7 +1514,7 @@ export default function EventModal({
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="grid grid-cols-1 sm:flex sm:items-center gap-2 w-full lg:w-auto min-w-0">
                           <select
                             defaultValue=""
                             onChange={(e) => {
@@ -1523,7 +1524,7 @@ export default function EventModal({
                               }
                               e.target.value = "";
                             }}
-                            className="bg-gray-800 border border-gray-700 rounded-xl px-2.5 py-1.5 text-[11px] text-gray-200 focus:outline-none"
+                            className="w-full sm:w-auto min-w-0 max-w-full bg-gray-800 border border-gray-700 rounded-xl px-2.5 py-2 text-[11px] text-gray-200 focus:outline-none truncate"
                           >
                             <option value="" disabled>Copiar equipo desde...</option>
                             {days.map((d, dIdx) => {
@@ -1532,7 +1533,7 @@ export default function EventModal({
                               const count = Object.keys(staffDays).filter(stId => (staffDays[stId] || []).includes(dIdx)).length;
                               return (
                                 <option key={dIdx} value={dIdx}>
-                                  #{dIdx + 1} {shiftName} ({formatDateShort(d.date)}) — {count}
+                                  #{dIdx + 1} {shiftName} ({formatDateShort(d.date)}) · {count}
                                 </option>
                               );
                             })}
@@ -1541,10 +1542,10 @@ export default function EventModal({
                           <button
                             type="button"
                             onClick={applyCurrentShiftStaffToAll}
-                            className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition-all flex items-center gap-1.5"
+                            className="w-full sm:w-auto px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 shrink-0"
                             title="Asigna el personal marcado en este turno a todas las jornadas del evento"
                           >
-                            <CheckCheck className="w-3.5 h-3.5" />
+                            <CheckCheck className="w-3.5 h-3.5 shrink-0" />
                             <span>Replicar a todos ({days.length})</span>
                           </button>
                         </div>
@@ -1602,7 +1603,7 @@ export default function EventModal({
                           <span>Solo disponibles en esta fecha</span>
                         </label>
 
-                        <div className="space-y-1.5 max-h-[340px] overflow-y-auto custom-scrollbar pr-1">
+                        <div className="space-y-1.5 max-h-64 lg:max-h-[340px] overflow-y-auto custom-scrollbar pr-1">
                           {isLoadingAvailability ? (
                             <p className="text-gray-400 text-xs text-center py-8 flex items-center justify-center gap-2">
                               <svg className="animate-spin h-4 w-4 text-amber-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
@@ -1627,13 +1628,13 @@ export default function EventModal({
                               return (
                                 <label
                                   key={staff.id}
-                                  className={`flex items-center justify-between text-gray-200 cursor-pointer p-2 rounded-xl transition-colors border ${
+                                  className={`flex items-center justify-between gap-2 text-gray-200 cursor-pointer p-2 rounded-xl transition-colors border ${
                                     isCheckedInTab
                                       ? "bg-amber-500/10 border-amber-500/30"
                                       : "border-transparent hover:bg-white/5 hover:border-white/10"
                                   }`}
                                 >
-                                  <div className="flex items-center space-x-2.5 min-w-0">
+                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                     <input
                                       type="checkbox"
                                       checked={isCheckedInTab}
@@ -1645,20 +1646,20 @@ export default function EventModal({
                                       alt=""
                                       className="w-6 h-6 rounded-full shrink-0"
                                     />
-                                    <div className="flex flex-col min-w-0">
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="truncate max-w-[140px] text-xs font-semibold">{staff.name}</span>
-                                        <span className="text-[10px] text-gray-400 capitalize truncate">({staff.role})</span>
+                                    <div className="flex flex-col min-w-0 flex-1">
+                                      <span className="truncate text-xs font-semibold text-gray-100">{staff.name}</span>
+                                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                        <span className="text-[10px] text-gray-400 capitalize truncate">{staff.role}</span>
+                                        {otherAssignedCount > 0 && (
+                                          <span className="text-[9px] text-amber-300/80 font-medium">
+                                            ✓ +{otherAssignedCount} turno(s)
+                                          </span>
+                                        )}
                                       </div>
-                                      {otherAssignedCount > 0 && (
-                                        <span className="text-[9px] text-amber-300/80 font-medium">
-                                          ✓ Asignado en {otherAssignedCount} turno(s) más
-                                        </span>
-                                      )}
                                     </div>
                                   </div>
                                   {activeShiftDate && (
-                                    <span className={`px-2 py-0.5 text-[9px] rounded-full border font-bold shrink-0 ml-2 ${badgeColor}`}>
+                                    <span className={`px-2 py-0.5 text-[9px] rounded-full border font-bold shrink-0 ${badgeColor}`}>
                                       {status}
                                     </span>
                                   )}
@@ -2062,7 +2063,7 @@ export default function EventModal({
                 </div>
 
                 {/* STICKY FOOTER */}
-                <div className="px-5 py-3.5 sm:px-6 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="px-3.5 py-3 sm:px-6 sm:py-3.5 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
