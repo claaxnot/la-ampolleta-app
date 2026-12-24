@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import GlassCard from "../components/GlassCard.jsx";
 import Button from "../components/Button.jsx";
-import { supabase } from "../lib/supabase.js";
+import { supabase, fetchAllPages } from "../lib/supabase.js";
 import toast from "react-hot-toast";
 import * as XLSX from "xlsx";
 import CurrencyInputCLP from "../components/CurrencyInputCLP.jsx";
@@ -1232,74 +1232,21 @@ export default function Finanzas() {
         console.warn("⚠️ [APP_SETTINGS]: No se pudieron cargar las configuraciones de BD, usando fallbacks.", errSettings);
       }
 
-      // Cargar lotes de boletas agrupadas (V3)
+      // Cargar lotes de boletas agrupadas (V3) con paginación completa
       try {
-        const { data: dbBatches } = await supabase
-          .from("worker_invoice_batches")
-          .select("*");
+        const [{ data: dbBatches }, { data: dbBatchItems }] = await Promise.all([
+          fetchAllPages(() => supabase.from("worker_invoice_batches").select("*").order("id", { ascending: true })),
+          fetchAllPages(() => supabase.from("worker_invoice_batch_items").select("*").order("id", { ascending: true }))
+        ]);
         setInvoiceBatches(dbBatches || []);
-
-        const { data: dbBatchItems } = await supabase
-          .from("worker_invoice_batch_items")
-          .select("*");
         setInvoiceBatchItems(dbBatchItems || []);
       } catch (errBatches) {
         console.warn("⚠️ [BATCHES]: No se pudieron cargar los lotes de boletas agrupadas de la BD.", errBatches);
       }
 
-      // Intentamos traer las asignaciones con los datos del perfil, del evento y de las jornadas específicas
-      let { data: assignments, error } = await supabase
-        .from("event_assignments")
-        .select(`
-          id,
-          status,
-          payment_status,
-          custom_rate,
-          event_day_id,
-          invoice_required,
-          invoice_received,
-          invoice_number,
-          invoice_received_at,
-          invoice_amount,
-          invoice_verified_by,
-          invoice_notes,
-          verifier:invoice_verified_by (
-            name
-          ),
-          event_days (
-            id,
-            date,
-            start_time,
-            end_time,
-            status,
-            notes
-          ),
-          events:event_id (
-            id,
-            name,
-            date,
-            time,
-            status,
-            consolidate_accounting_month
-          ),
-          profiles:staff_id (
-            id,
-            name,
-            rut,
-            email,
-            role,
-            cuenta_origen,
-            cuenta_destino,
-            codigo_banco_destino,
-            monto_transferencia,
-            glosa_transferencia,
-            mensaje_beneficiario
-          )
-        `);
-
-      if (error && error.message && error.message.includes('consolidate_accounting_month')) {
-        console.warn("⚠️ [FINANZAS]: Columna consolidate_accounting_month no existe en BD todavía, reintentando sin ella.");
-        const retry = await supabase
+      // Traer TODAS las asignaciones sin tope de 1000 filas (fetchAllPages)
+      let { data: assignments, error } = await fetchAllPages(() =>
+        supabase
           .from("event_assignments")
           .select(`
             id,
@@ -1330,7 +1277,8 @@ export default function Finanzas() {
               name,
               date,
               time,
-              status
+              status,
+              consolidate_accounting_month
             ),
             profiles:staff_id (
               id,
@@ -1345,17 +1293,98 @@ export default function Finanzas() {
               glosa_transferencia,
               mensaje_beneficiario
             )
-          `);
+          `)
+          .order("id", { ascending: true })
+      );
+
+      if (error && error.message && error.message.includes('consolidate_accounting_month')) {
+        console.warn("⚠️ [FINANZAS]: Columna consolidate_accounting_month no existe en BD todavía, reintentando sin ella.");
+        const retry = await fetchAllPages(() =>
+          supabase
+            .from("event_assignments")
+            .select(`
+              id,
+              status,
+              payment_status,
+              custom_rate,
+              event_day_id,
+              invoice_required,
+              invoice_received,
+              invoice_number,
+              invoice_received_at,
+              invoice_amount,
+              invoice_verified_by,
+              invoice_notes,
+              verifier:invoice_verified_by (
+                name
+              ),
+              event_days (
+                id,
+                date,
+                start_time,
+                end_time,
+                status,
+                notes
+              ),
+              events:event_id (
+                id,
+                name,
+                date,
+                time,
+                status
+              ),
+              profiles:staff_id (
+                id,
+                name,
+                rut,
+                email,
+                role,
+                cuenta_origen,
+                cuenta_destino,
+                codigo_banco_destino,
+                monto_transferencia,
+                glosa_transferencia,
+                mensaje_beneficiario
+              )
+            `)
+            .order("id", { ascending: true })
+        );
         assignments = retry.data;
         error = retry.error;
       }
 
       if (error) throw error;
 
-      // Fetch attendance logs to match
-      const { data: attLogs } = await supabase
-        .from("event_attendance_logs")
-        .select("*");
+      // Fetch attendance logs (paginado) y expense requests (paginado) en paralelo
+      const [{ data: attLogs }, { data: dbExpenses, error: expensesError }] = await Promise.all([
+        fetchAllPages(() => supabase.from("event_attendance_logs").select("*").order("id", { ascending: true })),
+        fetchAllPages(() =>
+          supabase
+            .from("expense_requests")
+            .select(`
+              *,
+              profiles:worker_id (
+                id,
+                name,
+                rut,
+                email,
+                role,
+                cuenta_origen,
+                cuenta_destino,
+                codigo_banco_destino,
+                monto_transferencia,
+                glosa_transferencia,
+                mensaje_beneficiario
+              ),
+              events:event_id (
+                id,
+                name,
+                date
+              )
+            `)
+            .order("created_at", { ascending: false })
+        )
+      ]);
 
       const attByAssignment = {};
       const attMap = {};
@@ -1369,32 +1398,6 @@ export default function Finanzas() {
           attMap[key] = log;
         });
       }
-
-      // 2. Fetch Expense Requests (Viáticos y Reembolsos)
-      const { data: dbExpenses, error: expensesError } = await supabase
-        .from("expense_requests")
-        .select(`
-          *,
-          profiles:worker_id (
-            id,
-            name,
-            rut,
-            email,
-            role,
-            cuenta_origen,
-            cuenta_destino,
-            codigo_banco_destino,
-            monto_transferencia,
-            glosa_transferencia,
-            mensaje_beneficiario
-          ),
-          events:event_id (
-            id,
-            name,
-            date
-          )
-        `)
-        .order("created_at", { ascending: false });
 
       if (expensesError) throw expensesError;
       setExpenses(dbExpenses || []);
@@ -1458,7 +1461,14 @@ export default function Finanzas() {
           const day = a.event_days;
           const parent = a.events || {};
 
-          const eventStatus = day ? (day.status ? day.status.toLowerCase() : "") : (parent.status ? parent.status.toLowerCase() : "");
+          const parentStatus = (parent.status || "").toLowerCase();
+          const dayStatus = day?.status ? day.status.toLowerCase() : "";
+          const eventStatus = dayStatus || parentStatus;
+          const isCancelled =
+            parentStatus === "cancelado" ||
+            parentStatus === "cancelled" ||
+            dayStatus === "cancelado" ||
+            dayStatus === "cancelled";
           const dayDate = day ? day.date : parent.date;
           const parentDate = parent.date || dayDate;
 
@@ -1497,6 +1507,7 @@ export default function Finanzas() {
             is_cross_month_consolidated: isCrossMonthConsolidated,
             shift_label: shiftLabel,
             event_status: eventStatus,
+            is_cancelled: isCancelled,
             is_finished: isFinished,
             staff_id: a.profiles?.id || "",
             staff_name: a.profiles?.name || "Personal Desconocido",
@@ -1522,10 +1533,11 @@ export default function Finanzas() {
             invoice_verified_by_name: a.verifier?.name || null,
             invoice_notes: a.invoice_notes || null
           };
-        }).filter(a => 
-          (a.assignment_status === "Confirmado" || a.assignment_status === "Aceptado") && 
-          a.event_status !== "cancelado" && 
-          a.event_status !== "cancelled"
+        }).filter(a =>
+          !a.is_cancelled &&
+          (a.assignment_status === "Confirmado" ||
+            a.assignment_status === "Aceptado" ||
+            Boolean(a.attendance_log?.is_complete))
         );
 
         // Consolidación transparente
@@ -1545,26 +1557,29 @@ export default function Finanzas() {
   const fetchFallbackPayments = async () => {
     // Si no existen las columnas de pago en BD, calculamos usando profiles.monto_transferencia y simulamos el status
     try {
-      const { data: assignments } = await supabase
-        .from("event_assignments")
-        .select(`
-          id,
-          status,
-          events:event_id ( id, name, date, time, status ),
-          profiles:staff_id (
+      const { data: assignments } = await fetchAllPages(() =>
+        supabase
+          .from("event_assignments")
+          .select(`
             id,
-            name,
-            rut,
-            email,
-            role,
-            cuenta_origen,
-            cuenta_destino,
-            codigo_banco_destino,
-            monto_transferencia,
-            glosa_transferencia,
-            mensaje_beneficiario
-          )
-        `);
+            status,
+            events:event_id ( id, name, date, time, status ),
+            profiles:staff_id (
+              id,
+              name,
+              rut,
+              email,
+              role,
+              cuenta_origen,
+              cuenta_destino,
+              codigo_banco_destino,
+              monto_transferencia,
+              glosa_transferencia,
+              mensaje_beneficiario
+            )
+          `)
+          .order("id", { ascending: true })
+      );
 
       if (assignments) {
         const formatted = assignments.map(a => {
@@ -1606,10 +1621,11 @@ export default function Finanzas() {
             invoice_verified_by_name: null,
             invoice_notes: null
           };
-        }).filter(a => 
-          (a.assignment_status === "Confirmado" || a.assignment_status === "Aceptado") && 
-          a.event_status !== "cancelado" && 
-          a.event_status !== "cancelled"
+        }).filter(a =>
+          !a.is_cancelled &&
+          (a.assignment_status === "Confirmado" ||
+            a.assignment_status === "Aceptado" ||
+            Boolean(a.attendance_log?.is_complete))
         );
 
         setPayments(formatted);
@@ -2491,6 +2507,39 @@ export default function Finanzas() {
     return { pending, ready, paid, all };
   }, [payments, searchTerm, monthFilter, includeFuture]);
 
+  // Detectar cuántos registros están ocultos únicamente por el filtro de "Eventos Futuros" o por otro mes
+  const hiddenCountsHint = React.useMemo(() => {
+    let futureInCurrentFilter = 0;
+    const otherPeriods = new Set();
+
+    payments.forEach(p => {
+      const sName = p?.staff_name || "";
+      const eName = p?.event_name || "";
+      const sRut = p?.staff_rut || "";
+      const eDate = p?.event_date || "";
+
+      const matchesSearch =
+        sName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        eName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        sRut.includes(searchTerm);
+      if (!matchesSearch) return;
+
+      const targetPeriod = p.accounting_period || (p.accounting_date ? p.accounting_date.substring(0, 7) : (eDate ? eDate.substring(0, 7) : ""));
+      const matchesMonth = monthFilter === "all" || targetPeriod === monthFilter;
+
+      if (matchesMonth && !includeFuture && !p?.is_finished) {
+        futureInCurrentFilter++;
+      } else if (!matchesMonth && targetPeriod) {
+        otherPeriods.add(targetPeriod);
+      }
+    });
+
+    return {
+      futureCount: futureInCurrentFilter,
+      otherPeriods: Array.from(otherPeriods).sort().reverse()
+    };
+  }, [payments, searchTerm, monthFilter, includeFuture]);
+
   return (
     <motion.div
       className="p-6 lg:p-8 min-h-[calc(100vh-64px)]"
@@ -2914,7 +2963,10 @@ export default function Finanzas() {
                       <Square className="w-4 h-4 text-gray-400" />
                     )}
                   </div>
-                  <span>Incluir Eventos Futuros</span>
+                  <span>
+                    Incluir Eventos Futuros
+                    {!includeFuture && hiddenCountsHint.futureCount > 0 ? ` (${hiddenCountsHint.futureCount})` : ""}
+                  </span>
                 </button>
               </div>
             </div>
@@ -2959,8 +3011,24 @@ export default function Finanzas() {
                       </tr>
                     ) : filteredPayments.length === 0 ? (
                       <tr>
-                        <td colSpan="7" className="py-12 text-center text-gray-500 font-medium">
-                          No se encontraron transferencias que coincidan con la búsqueda.
+                        <td colSpan="7" className="py-12 text-center text-gray-500 font-medium space-y-2">
+                          <div>No se encontraron transferencias que coincidan con la búsqueda.</div>
+                          {!includeFuture && hiddenCountsHint.futureCount > 0 && (
+                            <div className="text-xs text-amber-300">
+                              Hay <strong>{hiddenCountsHint.futureCount}</strong> registro(s) en este período con fecha futura.{" "}
+                              <button type="button" onClick={() => setIncludeFuture(true)} className="underline font-bold hover:text-amber-200">
+                                Incluir eventos futuros
+                              </button>
+                            </div>
+                          )}
+                          {monthFilter !== "all" && hiddenCountsHint.otherPeriods.length > 0 && (
+                            <div className="text-xs text-sky-300">
+                              También hay coincidencias en otro período ({hiddenCountsHint.otherPeriods.map(formatPeriod).join(", ")}).{" "}
+                              <button type="button" onClick={() => setMonthFilter("all")} className="underline font-bold hover:text-sky-200">
+                                Ver todos los meses
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -3113,8 +3181,24 @@ export default function Finanzas() {
                     Cargando registros financieros...
                   </div>
                 ) : filteredPayments.length === 0 ? (
-                  <div className="py-12 text-center text-gray-500 font-medium">
-                    No se encontraron transferencias que coincidan con la búsqueda.
+                  <div className="py-12 text-center text-gray-500 font-medium space-y-2">
+                    <div>No se encontraron transferencias que coincidan con la búsqueda.</div>
+                    {!includeFuture && hiddenCountsHint.futureCount > 0 && (
+                      <div className="text-xs text-amber-300">
+                        Hay <strong>{hiddenCountsHint.futureCount}</strong> registro(s) futuros ocultos.{" "}
+                        <button type="button" onClick={() => setIncludeFuture(true)} className="underline font-bold">
+                          Mostrar futuros
+                        </button>
+                      </div>
+                    )}
+                    {monthFilter !== "all" && hiddenCountsHint.otherPeriods.length > 0 && (
+                      <div className="text-xs text-sky-300">
+                        Hay coincidencias en: {hiddenCountsHint.otherPeriods.map(formatPeriod).join(", ")}.{" "}
+                        <button type="button" onClick={() => setMonthFilter("all")} className="underline font-bold">
+                          Ver todos los meses
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   filteredPayments.map(p => {

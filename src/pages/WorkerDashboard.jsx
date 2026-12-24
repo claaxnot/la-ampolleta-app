@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   CalendarDays,
@@ -114,6 +115,8 @@ function WorkerClockCard({ nextEvent }) {
 }
 
 export default function WorkerDashboard({ user }) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [assignedEvents, setAssignedEvents] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [availability, setAvailability] = useState({});
@@ -298,10 +301,14 @@ export default function WorkerDashboard({ user }) {
   const completedEvents = React.useMemo(() => {
     return assignedEvents.filter(event => {
       const eventStatus = event.status ? event.status.toLowerCase() : "";
-      const isValidAssignment = event.assignment_status === "Confirmado" || event.assignment_status === "Aceptado";
-      return isValidAssignment && eventStatus !== "cancelado";
+      const log = attendanceLogs[event.event_day_id || event.id];
+      const isValidAssignment =
+        event.assignment_status === "Confirmado" ||
+        event.assignment_status === "Aceptado" ||
+        Boolean(log?.is_complete);
+      return isValidAssignment && eventStatus !== "cancelado" && eventStatus !== "cancelled";
     });
-  }, [assignedEvents]);
+  }, [assignedEvents, attendanceLogs]);
 
   // Lista de eventos mostrados en el Dashboard:
   // 1. Oculta eventos completados de meses anteriores.
@@ -345,12 +352,13 @@ export default function WorkerDashboard({ user }) {
       });
   }, [assignedEvents]);
 
-  // Obtener los periodos únicos de meses para rellenar el dropdown
+  // Obtener los periodos únicos de meses para rellenar el dropdown (usando accounting_date si consolida)
   const uniqueFinanceMonths = React.useMemo(() => {
     const periods = new Set();
     completedEvents.forEach(e => {
-      if (e.date) {
-        const [year, month] = e.date.split("-");
+      const dateStr = e.accounting_date || e.date;
+      if (dateStr) {
+        const [year, month] = dateStr.split("-");
         if (year && month) {
           periods.add(`${year}-${month}`);
         }
@@ -361,7 +369,10 @@ export default function WorkerDashboard({ user }) {
 
   const filteredCompletedEvents = React.useMemo(() => {
     if (financeMonthFilter === "all") return completedEvents;
-    return completedEvents.filter(e => e.date && e.date.startsWith(financeMonthFilter));
+    return completedEvents.filter(e => {
+      const dateStr = e.accounting_date || e.date;
+      return dateStr && dateStr.startsWith(financeMonthFilter);
+    });
   }, [completedEvents, financeMonthFilter]);
 
   // Agrupar eventos completados y lotes de base de datos por periodo mensual (Versión 3.1)
@@ -472,22 +483,33 @@ export default function WorkerDashboard({ user }) {
     });
   }, [completedEvents, workerInvoiceBatches, workerProfile]);
 
-  // Estados de Finanzas y Sub-pestañas sincronizados con la URL
+  // Estados de Finanzas y Sub-pestañas sincronizados con la URL (React Router location)
   const [activeSubTab, setActiveSubTab] = useState(() => {
-    const searchParams = new URLSearchParams(window.location.search);
+    const searchParams = new URLSearchParams(location.search);
     return searchParams.get("tab") === "finanzas" ? "finanzas" : "dashboard";
   });
 
-  // Escuchar cambios en la URL (como cuando se hace clic en la barra lateral)
   useEffect(() => {
-    const searchParams = new URLSearchParams(window.location.search);
+    const searchParams = new URLSearchParams(location.search);
     const tabParam = searchParams.get("tab");
     if (tabParam === "finanzas") {
       setActiveSubTab("finanzas");
     } else {
       setActiveSubTab("dashboard");
     }
-  }, [window.location.search]);
+  }, [location.search]);
+
+  const handleSelectSubTab = (tabName) => {
+    setActiveSubTab(tabName);
+    const searchParams = new URLSearchParams(location.search);
+    if (tabName === "finanzas") {
+      searchParams.set("tab", "finanzas");
+    } else {
+      searchParams.delete("tab");
+    }
+    const queryStr = searchParams.toString();
+    navigate(`${location.pathname}${queryStr ? `?${queryStr}` : ""}`, { replace: true });
+  };
   const [bankForm, setBankForm] = useState({
     cuenta_destino: "",
     codigo_banco_destino: ""
@@ -794,6 +816,17 @@ export default function WorkerDashboard({ user }) {
             .eq('assignment_id', assignmentId);
         }
 
+        // Si completó salida con asignación aún en Pendiente (ej. attendance_require_confirmed = false), promover a Confirmado
+        if (eventObj && eventObj.assignment_status === "Pendiente") {
+          await supabase
+            .from('event_assignments')
+            .update({ status: "Confirmado" })
+            .eq('id', assignmentId);
+          setAssignedEvents(prev =>
+            prev.map(ev => ev.assignment_id === assignmentId ? { ...ev, assignment_status: "Confirmado" } : ev)
+          );
+        }
+
         if (showWarning) {
           toast("Entrada registrada con éxito, pero tu marca quedará registrada sin verificación GPS debido a un error de ubicación.", {
             icon: "⚠️",
@@ -874,6 +907,17 @@ export default function WorkerDashboard({ user }) {
             .from('event_attendance_logs')
             .update({ event_day_id: eventObj.event_day_id })
             .eq('assignment_id', assignmentId);
+        }
+
+        // Si completó salida con asignación aún en Pendiente (ej. attendance_require_confirmed = false), promover a Confirmado
+        if (eventObj && eventObj.assignment_status === "Pendiente") {
+          await supabase
+            .from('event_assignments')
+            .update({ status: "Confirmado" })
+            .eq('id', assignmentId);
+          setAssignedEvents(prev =>
+            prev.map(ev => ev.assignment_id === assignmentId ? { ...ev, assignment_status: "Confirmado" } : ev)
+          );
         }
 
         if (showWarning) {
@@ -1438,12 +1482,12 @@ export default function WorkerDashboard({ user }) {
       <PushOnboardingBanner />
 
       {/* Selector de Pestañas Premium (Visible solo en móviles/tablets) */}
-      <motion.div
-        variants={itemVariants}
+      <div
         className="flex md:hidden items-center gap-2 bg-gray-900/60 p-1.5 rounded-2xl border border-white/5 mb-6 backdrop-blur-sm max-w-md relative z-10"
       >
         <button
-          onClick={() => setActiveSubTab("dashboard")}
+          type="button"
+          onClick={() => handleSelectSubTab("dashboard")}
           className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-sm font-bold transition-all duration-300 ${activeSubTab === "dashboard"
             ? "bg-amber-500/20 text-amber-300 border border-amber-500/30 shadow-[0_0_12px_rgba(245,158,11,0.15)]"
             : "text-gray-400 hover:bg-white/5 hover:text-gray-200"
@@ -1453,7 +1497,8 @@ export default function WorkerDashboard({ user }) {
           Menú Principal
         </button>
         <button
-          onClick={() => setActiveSubTab("finanzas")}
+          type="button"
+          onClick={() => handleSelectSubTab("finanzas")}
           className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-sm font-bold transition-all duration-300 ${activeSubTab === "finanzas"
             ? "bg-amber-500/20 text-amber-300 border border-amber-500/30 shadow-[0_0_12px_rgba(245,158,11,0.15)]"
             : "text-gray-400 hover:bg-white/5 hover:text-gray-200"
@@ -1462,7 +1507,7 @@ export default function WorkerDashboard({ user }) {
           <DollarSign className="w-4 h-4" />
           Finanzas y Mis Datos
         </button>
-      </motion.div>
+      </div>
 
       {activeSubTab === "dashboard" && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 relative z-10">
@@ -2244,10 +2289,17 @@ export default function WorkerDashboard({ user }) {
         };
 
         return (
-          <div className="space-y-6 relative z-10">
+          <motion.div
+            key="finanzas-tab"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.2 }}
+            className="space-y-6 relative z-10"
+          >
             {/* Selector de sub-sección: Honorarios vs Viáticos */}
-            <motion.div variants={itemVariants} className="flex items-center gap-2 bg-gray-900/60 p-1.5 rounded-xl border border-white/5 max-w-sm mb-4">
+            <div className="flex items-center gap-2 bg-gray-900/60 p-1.5 rounded-xl border border-white/5 max-w-sm mb-4">
               <button
+                type="button"
                 onClick={() => setFinanceSection("events")}
                 className={`flex-1 py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${financeSection === "events" ? "bg-amber-500/20 text-amber-300 border border-amber-500/20 shadow-[0_0_12px_rgba(245,158,11,0.1)]" : "text-gray-400 hover:text-gray-200"
                   }`}
@@ -2256,6 +2308,7 @@ export default function WorkerDashboard({ user }) {
                 Honorarios Eventos
               </button>
               <button
+                type="button"
                 onClick={() => setFinanceSection("expenses")}
                 className={`flex-1 py-2 px-3 rounded-lg text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${financeSection === "expenses" ? "bg-amber-500/20 text-amber-300 border border-amber-500/20 shadow-[0_0_12px_rgba(245,158,11,0.1)]" : "text-gray-400 hover:text-gray-200"
                   }`}
@@ -2263,12 +2316,12 @@ export default function WorkerDashboard({ user }) {
                 <FileText className="w-3.5 h-3.5" />
                 Viáticos y Gastos
               </button>
-            </motion.div>
+            </div>
 
             {financeSection === "events" ? (
               <>
                 {/* Filtro Mensual de Finanzas */}
-                <motion.div variants={itemVariants} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white/5 p-4 rounded-2xl border border-white/5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white/5 p-4 rounded-2xl border border-white/5">
                   <div>
                     <h4 className="text-sm font-bold text-white">Filtro por Período Mensual</h4>
                     <p className="text-[11px] text-gray-400">Filtra tus cobros y honorarios según el mes de ejecución.</p>
@@ -2277,7 +2330,7 @@ export default function WorkerDashboard({ user }) {
                     <select
                       value={financeMonthFilter}
                       onChange={(e) => setFinanceMonthFilter(e.target.value)}
-                      className="bg-gray-800/80 border border-gray-700 rounded-xl px-4 py-2 text-xs font-bold text-white focus:outline-none focus:border-amber-500/50 appearance-none pr-10 cursor-pointer"
+                      className="bg-gray-800/80 border border-gray-700 rounded-xl px-4 py-2 text-xs font-bold text-white focus:outline-none focus:border-amber-500/50 appearance-none pr-10 cursor-pointer w-full sm:w-auto"
                     >
                       <option value="all">Todos los meses</option>
                       {uniqueFinanceMonths.map(p => (
@@ -2288,11 +2341,11 @@ export default function WorkerDashboard({ user }) {
                       <Sliders className="w-3.5 h-3.5" />
                     </div>
                   </div>
-                </motion.div>
+                </div>
 
                 {/* Stats Cards */}
-                <motion.div variants={itemVariants} className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  <GlassCard className="p-6 relative overflow-hidden">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-6">
+                  <GlassCard className="p-5 md:p-6 relative overflow-hidden">
                     <div className="absolute top-0 right-0 p-4 opacity-10">
                       <CheckCircle className="w-20 h-20 text-emerald-500" />
                     </div>
@@ -2303,7 +2356,7 @@ export default function WorkerDashboard({ user }) {
                     <p className="text-xs text-gray-500 mt-2 font-medium">Eventos finalizados y pagados por la productora</p>
                   </GlassCard>
 
-                  <GlassCard className="p-6 relative overflow-hidden">
+                  <GlassCard className="p-5 md:p-6 relative overflow-hidden">
                     <div className="absolute top-0 right-0 p-4 opacity-10">
                       <Clock className="w-20 h-20 text-amber-500" />
                     </div>
@@ -2314,7 +2367,7 @@ export default function WorkerDashboard({ user }) {
                     <p className="text-xs text-gray-500 mt-2 font-medium">Eventos realizados pendientes de transferencia</p>
                   </GlassCard>
 
-                  <GlassCard className="p-6 relative overflow-hidden">
+                  <GlassCard className="p-5 md:p-6 relative overflow-hidden">
                     <div className="absolute top-0 right-0 p-4 opacity-10">
                       <Wallet className="w-20 h-20 text-amber-500" />
                     </div>
@@ -2324,14 +2377,14 @@ export default function WorkerDashboard({ user }) {
                     </h3>
                     <p className="text-xs text-gray-500 mt-2 font-medium">Tu tarifa estándar registrada por turno / día</p>
                   </GlassCard>
-                </motion.div>
+                </div>
 
                 {/* CONTROL DE BOLETAS POR LOTES (SII LOTES V3) */}
-                <motion.div variants={itemVariants} className="space-y-4">
+                <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                        <Layers className="w-5 h-5 text-amber-400" />
+                        <Layers className="w-5 h-5 text-amber-400 shrink-0" />
                         Control de Boletas SII (Lotes de Validación Consolidada V3.7)
                       </h3>
                       <p className="text-xs text-gray-400">
@@ -2342,13 +2395,17 @@ export default function WorkerDashboard({ user }) {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     {groupedInvoicePeriods.length === 0 ? (
-                      <GlassCard className="p-6 border border-white/5 flex flex-col justify-center items-center text-center col-span-2">
+                      <GlassCard className="p-6 border border-white/5 flex flex-col justify-center items-center text-center md:col-span-2">
                         <div className="w-12 h-12 rounded-full bg-gray-800 flex items-center justify-center text-gray-500 mb-3 border border-white/10">
                           <Layers className="w-6 h-6" />
                         </div>
-                        <h4 className="text-sm font-bold text-gray-400">Sin registros de pago</h4>
+                        <h4 className="text-sm font-bold text-gray-300">
+                          {completedEvents.length > 0 ? "Sin boletas pendientes por emitir" : "Sin registros de pago"}
+                        </h4>
                         <p className="text-xs text-gray-500 max-w-xs mt-1 leading-relaxed">
-                          Aún no tienes eventos completados ni boletas registradas en el sistema.
+                          {completedEvents.length > 0
+                            ? "Tus períodos anteriores ya figuran como liquidados o pertenecen a meses futuros. Revisa tu detalle abajo."
+                            : "Aún no tienes eventos completados ni boletas registradas en el sistema."}
                         </p>
                       </GlassCard>
                     ) : (
@@ -2375,7 +2432,7 @@ export default function WorkerDashboard({ user }) {
                                 </span>
                               </div>
 
-                              <h4 className="text-sm font-black text-emerald-300 flex items-center gap-1.5 mb-1.5 uppercase tracking-wider">
+                              <h4 className="text-sm font-black text-emerald-300 flex items-center gap-1.5 mb-1.5 pr-24 uppercase tracking-wider">
                                 Boleta {period.period_label}
                               </h4>
                               <p className="text-[10px] text-gray-400 mb-4 leading-relaxed">
@@ -2429,7 +2486,7 @@ export default function WorkerDashboard({ user }) {
                                 </span>
                               </div>
 
-                              <h4 className="text-sm font-black text-amber-300 flex items-center gap-1.5 mb-1.5 uppercase tracking-wider">
+                              <h4 className="text-sm font-black text-amber-300 flex items-center gap-1.5 mb-1.5 pr-28 uppercase tracking-wider">
                                 Boleta {period.period_label}
                               </h4>
                               <p className="text-[10px] text-gray-400 mb-4 leading-relaxed">
@@ -2497,7 +2554,7 @@ export default function WorkerDashboard({ user }) {
                               </span>
                             </div>
 
-                            <h4 className={`text-sm font-black flex items-center gap-1.5 mb-1.5 uppercase tracking-wider ${isVerified ? 'text-teal-300' : 'text-indigo-300'
+                            <h4 className={`text-sm font-black flex items-center gap-1.5 mb-1.5 pr-32 uppercase tracking-wider ${isVerified ? 'text-teal-300' : 'text-indigo-300'
                               }`}>
                               Boleta {period.period_label}
                             </h4>
@@ -2544,19 +2601,92 @@ export default function WorkerDashboard({ user }) {
                       })
                     )}
                   </div>
-                </motion.div>
+                </div>
 
                 {/* Layout Dos Columnas */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                   {/* Columna Izquierda: Historial de Pagos */}
-                  <motion.section variants={itemVariants} className="lg:col-span-2 space-y-4">
-                    <GlassCard className="p-6 border border-white/5">
+                  <section className="lg:col-span-2 space-y-4">
+                    <GlassCard className="p-4 sm:p-6 border border-white/5">
                       <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
                         <Coins className="w-5 h-5 text-amber-400" />
                         Historial de Pagos de Eventos
                       </h3>
 
-                      <div className="overflow-x-auto">
+                      {/* Vista Móvil: Tarjetas claras sin scroll horizontal */}
+                      <div className="md:hidden space-y-3">
+                        {filteredCompletedEvents.length === 0 ? (
+                          <p className="py-6 text-center text-xs text-gray-500 italic">
+                            No tienes eventos completados registrados para este período.
+                          </p>
+                        ) : (
+                          filteredCompletedEvents.map(event => {
+                            const rate = event.custom_rate ? parseFloat(event.custom_rate) : baselineRate;
+                            const isPaid = event.payment_status === "Pagado";
+                            const periodKey = (event.accounting_date || event.date || "").substring(0, 7);
+                            const activeBatch = workerInvoiceBatches?.find(b => {
+                              const bPeriod = b.period_label || (b.created_at ? b.created_at.substring(0, 7) : "");
+                              return bPeriod === periodKey;
+                            });
+                            const isVerified = activeBatch?.status === "verified";
+                            const rowKey = event.assignment_id || `${event.id}_${event.date}`;
+
+                            return (
+                              <div key={rowKey} className="p-3.5 rounded-2xl bg-black/35 border border-white/10 space-y-2.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-sm text-gray-100 leading-snug">{event.name}</p>
+                                    <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-gray-400">
+                                      <span>{event.date}</span>
+                                      {event.notes && (
+                                        <span className="px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 text-[10px] font-semibold">
+                                          {event.notes}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <span className="font-extrabold text-amber-400 text-sm shrink-0">
+                                    ${rate.toLocaleString("es-CL")}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5">
+                                  <div>
+                                    {event.invoice_required ? (
+                                      event.invoice_received ? (
+                                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[10px] font-extrabold">
+                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                                          Lote Nº {event.invoice_number}
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-400 text-[10px] font-extrabold">
+                                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                                          Falta Boleta
+                                        </span>
+                                      )
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-gray-800 border border-white/10 text-gray-400 text-[10px] font-extrabold">
+                                        No requiere boleta
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${isPaid
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                    : isVerified
+                                      ? 'bg-teal-500/10 border-teal-500/30 text-teal-300'
+                                      : 'bg-red-500/10 border-red-500/30 text-red-400'
+                                    }`}>
+                                    {isPaid ? "Pagado" : isVerified ? "En Proceso de Pago" : "Pendiente"}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {/* Vista Desktop: Tabla */}
+                      <div className="hidden md:block overflow-x-auto">
                         <table className="w-full min-w-[550px] text-left border-collapse text-sm">
                           <thead>
                             <tr className="border-b border-white/10 text-gray-400 text-xs font-semibold uppercase bg-white/5">
@@ -2580,15 +2710,16 @@ export default function WorkerDashboard({ user }) {
                                 const isPaid = event.payment_status === "Pagado";
 
                                 // Determinar si el período/lote de este evento ya está verificado ("En proceso de pago")
-                                const periodKey = event.date ? event.date.substring(0, 7) : "";
+                                const periodKey = (event.accounting_date || event.date || "").substring(0, 7);
                                 const activeBatch = workerInvoiceBatches?.find(b => {
                                   const bPeriod = b.period_label || (b.created_at ? b.created_at.substring(0, 7) : "");
                                   return bPeriod === periodKey;
                                 });
                                 const isVerified = activeBatch?.status === "verified";
+                                const rowKey = event.assignment_id || `${event.id}_${event.date}`;
 
                                 return (
-                                  <tr key={event.id} className="hover:bg-white/5 transition-colors">
+                                  <tr key={rowKey} className="hover:bg-white/5 transition-colors">
                                     <td className="py-3.5 px-4 font-bold text-gray-200">{event.name}</td>
                                     <td className="py-3.5 px-4 text-gray-400">{event.date}</td>
                                     <td className="py-3.5 px-4 font-extrabold text-amber-400">${rate.toLocaleString("es-CL")}</td>
@@ -2635,10 +2766,10 @@ export default function WorkerDashboard({ user }) {
                         </table>
                       </div>
                     </GlassCard>
-                  </motion.section>
+                  </section>
 
                   {/* Columna Derecha: Datos de Transferencia */}
-                  <motion.section variants={itemVariants} className="lg:col-span-1 space-y-4">
+                  <section className="lg:col-span-1 space-y-4">
                     <GlassCard className="p-6 border border-white/5 relative overflow-hidden">
                       <div className="absolute top-0 right-0 w-32 h-32 bg-amber-500/5 rounded-full blur-2xl pointer-events-none" />
 
@@ -2712,7 +2843,7 @@ export default function WorkerDashboard({ user }) {
                         </motion.button>
                       </form>
                     </GlassCard>
-                  </motion.section>
+                  </section>
                 </div>
               </>
             ) : (() => {
@@ -2737,8 +2868,8 @@ export default function WorkerDashboard({ user }) {
               return (
                 <div className="space-y-6">
                   {/* Tarjetas de Estadísticas de Viáticos */}
-                  <motion.div variants={itemVariants} className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                    <GlassCard className="p-6 relative overflow-hidden">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-6">
+                    <GlassCard className="p-5 md:p-6 relative overflow-hidden">
                       <div className="absolute top-0 right-0 p-4 opacity-10">
                         <Clock className="w-20 h-20 text-yellow-500" />
                       </div>
@@ -2749,7 +2880,7 @@ export default function WorkerDashboard({ user }) {
                       <p className="text-xs text-gray-500 mt-2 font-medium">Solicitudes en revisión o pendientes de aprobación</p>
                     </GlassCard>
 
-                    <GlassCard className="p-6 relative overflow-hidden">
+                    <GlassCard className="p-5 md:p-6 relative overflow-hidden">
                       <div className="absolute top-0 right-0 p-4 opacity-10">
                         <CheckCircle className="w-20 h-20 text-emerald-500" />
                       </div>
@@ -2760,7 +2891,7 @@ export default function WorkerDashboard({ user }) {
                       <p className="text-xs text-gray-500 mt-2 font-medium">Aprobado por administración, listo para nómina masiva</p>
                     </GlassCard>
 
-                    <GlassCard className="p-6 relative overflow-hidden">
+                    <GlassCard className="p-5 md:p-6 relative overflow-hidden">
                       <div className="absolute top-0 right-0 p-4 opacity-10">
                         <Coins className="w-20 h-20 text-amber-500" />
                       </div>
@@ -2770,19 +2901,80 @@ export default function WorkerDashboard({ user }) {
                       </h3>
                       <p className="text-xs text-gray-500 mt-2 font-medium">Viáticos y reembolsos transferidos exitosamente</p>
                     </GlassCard>
-                  </motion.div>
+                  </div>
 
                   {/* Layout Dos Columnas para Solicitudes de Viáticos */}
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     {/* Columna Izquierda: Historial/Listado */}
-                    <motion.section variants={itemVariants} className="lg:col-span-2 space-y-4">
-                      <GlassCard className="p-6 border border-white/5">
+                    <section className="lg:col-span-2 space-y-4">
+                      <GlassCard className="p-4 sm:p-6 border border-white/5">
                         <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
                           <Coins className="w-5 h-5 text-amber-400" />
                           Mis Solicitudes de Gastos
                         </h3>
 
-                        <div className="overflow-x-auto">
+                        {/* Vista Móvil de Gastos */}
+                        <div className="md:hidden space-y-3">
+                          {expenses.length === 0 ? (
+                            <p className="py-6 text-center text-xs text-gray-500 italic">
+                              No has registrado ninguna solicitud de viáticos o reembolsos.
+                            </p>
+                          ) : (
+                            expenses.map(expense => {
+                              const reqAmt = parseFloat(expense.requested_amount) || 0;
+                              const appAmt = parseFloat(expense.approved_amount) || 0;
+                              const eventName = expense.events?.name || "Gasto Operacional";
+                              let statusClass = "bg-amber-500/10 border-amber-500/30 text-amber-400";
+                              if (expense.status === "En revisión") statusClass = "bg-sky-500/10 border-sky-500/30 text-sky-400";
+                              if (expense.status === "Aprobado") statusClass = "bg-emerald-500/10 border-emerald-500/30 text-emerald-400";
+                              if (expense.status === "Rechazado") statusClass = "bg-red-500/10 border-red-500/30 text-red-400";
+                              if (expense.status === "Pagado") statusClass = "bg-gray-500/20 border-white/10 text-gray-400";
+
+                              return (
+                                <div key={expense.id} className="p-3.5 rounded-2xl bg-black/35 border border-white/10 space-y-2">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-sm text-gray-100">{expense.expense_type}</div>
+                                      <div className="text-xs text-gray-400 line-clamp-2">{expense.description}</div>
+                                      <div className="text-[11px] text-gray-500 mt-0.5">{expense.expense_date} · {eventName}</div>
+                                    </div>
+                                    <div className="text-right shrink-0">
+                                      <div className="font-extrabold text-sm text-amber-400">${reqAmt.toLocaleString("es-CL")}</div>
+                                      {expense.status === "Aprobado" && (
+                                        <div className="text-[10px] text-emerald-400 font-bold">Aprob: ${appAmt.toLocaleString("es-CL")}</div>
+                                      )}
+                                      {expense.status === "Pagado" && (
+                                        <div className="text-[10px] text-gray-400 font-medium">Pagado: ${appAmt.toLocaleString("es-CL")}</div>
+                                      )}
+                                    </div>
+                                  </div>
+                                  {expense.admin_comment && (
+                                    <div className="text-[10px] text-amber-400 italic">Obs: {expense.admin_comment}</div>
+                                  )}
+                                  <div className="flex items-center justify-between pt-2 border-t border-white/5">
+                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${statusClass}`}>
+                                      {expense.status}
+                                    </span>
+                                    {expense.receipt_url ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleViewReceipt(expense.receipt_url)}
+                                        className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-gray-200 inline-flex items-center gap-1 text-[10px] font-bold"
+                                      >
+                                        <Eye className="w-3 h-3" />
+                                        Ver comprobante
+                                      </button>
+                                    ) : (
+                                      <span className="text-[10px] text-gray-500">Sin adjunto</span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        <div className="hidden md:block overflow-x-auto">
                           <table className="w-full text-left border-collapse text-sm">
                             <thead>
                               <tr className="border-b border-white/10 text-gray-400 text-xs font-semibold uppercase bg-white/5">
@@ -2863,10 +3055,10 @@ export default function WorkerDashboard({ user }) {
                           </table>
                         </div>
                       </GlassCard>
-                    </motion.section>
+                    </section>
 
                     {/* Columna Derecha: Formulario de Registro */}
-                    <motion.section variants={itemVariants} className="lg:col-span-1 space-y-4">
+                    <section className="lg:col-span-1 space-y-4">
                       <GlassCard className="p-6 border border-white/5 relative overflow-hidden">
                         <h3 className="text-lg font-bold text-white mb-1 flex items-center gap-2">
                           <Upload className="w-5 h-5 text-amber-400" />
@@ -2978,12 +3170,12 @@ export default function WorkerDashboard({ user }) {
                           </motion.button>
                         </form>
                       </GlassCard>
-                    </motion.section>
+                    </section>
                   </div>
                 </div>
               );
             })()}
-          </div>
+          </motion.div>
         );
       })()}
 

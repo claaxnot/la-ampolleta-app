@@ -576,10 +576,11 @@ export default function EventDetails({ event, isOpen, onClose }) {
       }
 
       if (staffAssignment.assignment_id && staffAssignment.status !== "Confirmado") {
-        await supabase
+        const { error: assignUpdateError } = await supabase
           .from("event_assignments")
           .update({ status: "Confirmado" })
           .eq("id", staffAssignment.assignment_id);
+        if (assignUpdateError) throw assignUpdateError;
       }
 
       setEditingAssignmentId(null);
@@ -760,7 +761,7 @@ export default function EventDetails({ event, isOpen, onClose }) {
     const showConfirmBtn =
       canEditAttendance &&
       s.status !== "Rechazado" &&
-      (!log || !log.is_complete || (!event.attendance_control_enabled && s.status === "Pendiente"));
+      (!log || !log.is_complete || s.status === "Pendiente");
 
     const confirmBtnLabel = log && log.check_in_at && !log.check_out_at ? "Completar Salida" : "Confirmar Asistencia";
 
