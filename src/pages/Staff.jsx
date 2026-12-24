@@ -107,8 +107,8 @@ export default function Staff() {
     fetchStaff();
   }, []);
 
-  // Smart Short-Polling: sincroniza staff cada 6 segundos cuando el modal está cerrado
-  useSmartPolling(() => fetchStaff(true), 6000, !isModalOpen);
+  // Smart Short-Polling: sincroniza staff cada 25 segundos cuando el modal está cerrado
+  useSmartPolling(() => fetchStaff(true), 25000, !isModalOpen);
 
   const rolePermissions = permissions[user?.systemRole] || permissions.viewer;
 

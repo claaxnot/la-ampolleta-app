@@ -27,10 +27,22 @@ export default function Calendar() {
   const [events, setEvents] = useState([]);
   const [selectedDay, setSelectedDay] = useState(new Date().getDate());
 
-  const fetchEvents = async () => {
+  const currentYear = currentDate.getFullYear();
+  const currentMonth = currentDate.getMonth();
+
+  const daysInMonth = getDaysInMonth(currentYear, currentMonth);
+  const firstDay = getFirstDayOfMonth(currentYear, currentMonth);
+
+  const fetchEvents = React.useCallback(async () => {
+    const monthStr = String(currentMonth + 1).padStart(2, '0');
+    const startOfMonth = `${currentYear}-${monthStr}-01`;
+    const endOfMonth = `${currentYear}-${monthStr}-${String(daysInMonth).padStart(2, '0')}`;
+
     const { data, error } = await supabase
       .from('event_days')
-      .select('*, events(*)');
+      .select('*, events(*)')
+      .gte('date', startOfMonth)
+      .lte('date', endOfMonth);
       
     if (error) {
       console.error("Error fetching event days for calendar:", error);
@@ -57,20 +69,14 @@ export default function Calendar() {
       });
       setEvents(mapped);
     }
-  };
+  }, [currentYear, currentMonth, daysInMonth]);
 
   React.useEffect(() => {
     fetchEvents();
-  }, []);
+  }, [fetchEvents]);
 
-  // Smart Short-Polling: sincroniza calendario cada 8 segundos cuando el modal está cerrado (0 conexiones Realtime)
-  useSmartPolling(() => fetchEvents(), 8000, !isDetailsOpen);
-  
-  const currentYear = currentDate.getFullYear();
-  const currentMonth = currentDate.getMonth();
-
-  const daysInMonth = getDaysInMonth(currentYear, currentMonth);
-  const firstDay = getFirstDayOfMonth(currentYear, currentMonth);
+  // Smart Short-Polling: sincroniza calendario cada 30 segundos cuando el modal está cerrado (0 conexiones Realtime)
+  useSmartPolling(() => fetchEvents(), 30000, !isDetailsOpen);
 
   const handlePrevMonth = () => {
     setCurrentDate(new Date(currentYear, currentMonth - 1, 1));

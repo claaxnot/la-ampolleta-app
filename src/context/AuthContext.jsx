@@ -1,4 +1,4 @@
-import React, { createContext, useState, useEffect } from 'react';
+import React, { createContext, useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase.js';
 
 export const AuthContext = createContext(null);
@@ -8,6 +8,10 @@ export const AuthProvider = ({ children }) => {
     const savedUser = localStorage.getItem("ampolleta_user");
     return savedUser ? JSON.parse(savedUser) : null;
   });
+
+  const userRef = useRef(user);
+  userRef.current = user;
+  const lastVerifiedRef = useRef({ userId: null, at: 0 });
 
   const login = (userInfo) => {
     setUser(userInfo);
@@ -27,45 +31,64 @@ export const AuthProvider = ({ children }) => {
 
   // Dynamic status & session verification
   useEffect(() => {
-    if (!user || user.id === "demo-viewer-id") return;
+    if (!user?.id || user.id === "demo-viewer-id") return;
 
-    const verifyUserStatus = async () => {
+    const verifyUserStatus = async (force = false) => {
+      const currentUser = userRef.current;
+      if (!currentUser?.id) return;
+
+      const now = Date.now();
+      if (!force && lastVerifiedRef.current.userId === currentUser.id && now - lastVerifiedRef.current.at < 15000) {
+        return;
+      }
+      lastVerifiedRef.current = { userId: currentUser.id, at: now };
+
       try {
         const { data: profile, error } = await supabase
           .from('profiles')
           .select('status, system_role, role, name, avatar_url, cuenta_destino, codigo_banco_destino')
-          .eq('id', user.id)
+          .eq('id', currentUser.id)
           .single();
 
         if (error) throw error;
 
         // If inactive or pending approval, log out immediately (exempting the system superadmin)
-        if ((profile?.status === 'Inactivo' || profile?.status === 'Pendiente') && user.email !== 'admin@laampolleta.tv') {
+        if ((profile?.status === 'Inactivo' || profile?.status === 'Pendiente') && currentUser.email !== 'admin@laampolleta.tv') {
           console.warn("🔒 [SECURITY]: User account is not active (Inactivo or Pendiente). Logging out.");
           logout();
           return;
         }
 
-        // If their profile properties changed, sync session details dynamically
+        // Compare normalized values so "" vs null never triggers unnecessary re-renders
         if (profile) {
-          const systemRole = profile.system_role || (user.email === 'admin@laampolleta.tv' ? 'admin' : 'worker');
+          const nextSystemRole = profile.system_role || (currentUser.email === 'admin@laampolleta.tv' ? 'admin' : 'worker');
+          const nextRole = profile.role || 'Staff';
+          const nextName = profile.name || currentUser.name;
+          const nextAvatar = profile.avatar_url || null;
+          const nextCuenta = profile.cuenta_destino || null;
+          const nextBanco = profile.codigo_banco_destino || null;
+
+          const currAvatar = currentUser.avatar || null;
+          const currCuenta = currentUser.cuenta_destino || null;
+          const currBanco = currentUser.codigo_banco_destino || null;
+
           if (
-            systemRole !== user.systemRole ||
-            profile.role !== user.role ||
-            profile.name !== user.name ||
-            profile.avatar_url !== user.avatar ||
-            profile.cuenta_destino !== user.cuenta_destino ||
-            profile.codigo_banco_destino !== user.codigo_banco_destino
+            nextSystemRole !== currentUser.systemRole ||
+            nextRole !== currentUser.role ||
+            nextName !== currentUser.name ||
+            nextAvatar !== currAvatar ||
+            nextCuenta !== currCuenta ||
+            nextBanco !== currBanco
           ) {
             console.log("🔒 [SECURITY]: Profile updated in database. Syncing session.");
             updateUser({
-              ...user,
-              systemRole,
-              role: profile.role || 'Staff',
-              name: profile.name || user.name,
-              avatar: profile.avatar_url || null,
-              cuenta_destino: profile.cuenta_destino || null,
-              codigo_banco_destino: profile.codigo_banco_destino || null
+              ...currentUser,
+              systemRole: nextSystemRole,
+              role: nextRole,
+              name: nextName,
+              avatar: nextAvatar,
+              cuenta_destino: nextCuenta,
+              codigo_banco_destino: nextBanco
             });
           }
         }
@@ -74,7 +97,7 @@ export const AuthProvider = ({ children }) => {
       }
     };
 
-    verifyUserStatus();
+    verifyUserStatus(true);
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (event === 'SIGNED_OUT') {
@@ -82,7 +105,7 @@ export const AuthProvider = ({ children }) => {
         localStorage.removeItem("ampolleta_user");
       } else if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') {
         if (session?.user) {
-          verifyUserStatus();
+          verifyUserStatus(false);
         }
       }
     });

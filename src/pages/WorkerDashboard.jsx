@@ -64,12 +64,60 @@ const itemVariants = {
   show: { opacity: 1, y: 0, transition: { duration: 0.4, ease: "easeOut" } }
 };
 
+/**
+ * Isolated 1-second clock widget so ticking every second does not re-render
+ * the entire 3,000-line WorkerDashboard tree.
+ */
+function WorkerClockCard({ nextEvent }) {
+  const [currentTime, setCurrentTime] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCurrentTime(new Date());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const getCountdownString = () => {
+    if (!nextEvent) return "Sin eventos futuros";
+    const evDate = new Date(`${nextEvent.date}T${nextEvent.time || '00:00'}`);
+    const diffMs = evDate - currentTime;
+    if (diffMs <= 0) return "¡Evento iniciado!";
+
+    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+    const diffHrs = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+    const diffMins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+    const diffSecs = Math.floor((diffMs % (1000 * 60)) / 1000);
+
+    if (diffDays > 0) {
+      return `${diffDays}d ${diffHrs}h ${diffMins}m`;
+    }
+    return `${diffHrs}h ${diffMins}m ${diffSecs}s`;
+  };
+
+  return (
+    <div className="flex flex-col md:items-end gap-1.5 bg-black/40 border border-white/5 p-4 rounded-2xl backdrop-blur-sm shadow-inner min-w-[240px]">
+      <div className="text-xs text-amber-400 font-bold uppercase tracking-wider">
+        {currentTime.toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' })}
+      </div>
+      <div className="text-2xl font-mono font-bold text-white tracking-widest">
+        {currentTime.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+      </div>
+      <div className="text-xs text-gray-300 font-medium border-t border-white/10 pt-1.5 mt-1.5 w-full md:text-right flex flex-col md:items-end gap-0.5">
+        <span className="text-[9px] text-gray-500 font-bold uppercase tracking-wider">Tiempo para próximo trabajo</span>
+        <span className="flex items-center gap-1 font-semibold text-amber-300">
+          🕒 {getCountdownString()}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export default function WorkerDashboard({ user }) {
   const [assignedEvents, setAssignedEvents] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [availability, setAvailability] = useState({});
   const [syncingDays, setSyncingDays] = useState({});
-  const [currentTime, setCurrentTime] = useState(new Date());
   const [selectedDetailedEvent, setSelectedDetailedEvent] = useState(null);
 
   // Control de asistencia (Check-In / Check-Out)
@@ -105,6 +153,20 @@ export default function WorkerDashboard({ user }) {
   useEffect(() => {
     const fetchWeather = async () => {
       try {
+        // Cache weather in sessionStorage for 30 minutes to avoid repeated external API lookups
+        try {
+          const cached = sessionStorage.getItem("ampolleta_weather_cache_v1");
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (parsed?.savedAt && Date.now() - parsed.savedAt < 30 * 60 * 1000 && parsed.data) {
+              setWeatherData(parsed.data);
+              return;
+            }
+          }
+        } catch {
+          // ignore storage errors
+        }
+
         let city = "Santiago";
         let lat = -33.4489;
         let lon = -70.6693;
@@ -165,7 +227,13 @@ export default function WorkerDashboard({ user }) {
             else if (weatherCode >= 80 && weatherCode <= 82) icon = "rain";
             else if (weatherCode >= 95 && weatherCode <= 99) icon = "storm";
 
-            setWeatherData({ temp, city, icon });
+            const nextWeather = { temp, city, icon };
+            setWeatherData(nextWeather);
+            try {
+              sessionStorage.setItem("ampolleta_weather_cache_v1", JSON.stringify({ savedAt: Date.now(), data: nextWeather }));
+            } catch {
+              // ignore
+            }
             return;
           }
         } catch (openMeteoErr) {
@@ -577,14 +645,6 @@ export default function WorkerDashboard({ user }) {
     }
   };
 
-  // Clock updates every second
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(new Date());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
   // Fetch inicial de datos y Subscripción Realtime para notificaciones físicas de base de datos
   useEffect(() => {
     if (user?.id) {
@@ -613,12 +673,12 @@ export default function WorkerDashboard({ user }) {
     }
   }, [user?.id]);
 
-  // Smart Short-Polling: actualiza eventos cada 6 segundos de forma silenciosa (0 WebSockets de Realtime)
+  // Smart Short-Polling: actualiza eventos cada 25 segundos de forma silenciosa (0 WebSockets de Realtime)
   useSmartPolling(() => {
     if (user?.id) {
       fetchMyEvents(user.id, true);
     }
-  }, 6000, !!user?.id && !selectedDetailedEvent);
+  }, 25000, !!user?.id && !selectedDetailedEvent);
 
   const fetchMyAvailability = async (workerId) => {
     const { data } = await supabase
@@ -1326,24 +1386,6 @@ export default function WorkerDashboard({ user }) {
 
   const nextEvent = getNextEvent();
 
-  const getCountdownString = () => {
-    if (!nextEvent) return "Sin eventos futuros";
-    const now = new Date();
-    const evDate = new Date(`${nextEvent.date}T${nextEvent.time || '00:00'}`);
-    const diffMs = evDate - now;
-    if (diffMs <= 0) return "¡Evento iniciado!";
-
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-    const diffHrs = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    const diffMins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-    const diffSecs = Math.floor((diffMs % (1000 * 60)) / 1000);
-
-    if (diffDays > 0) {
-      return `${diffDays}d ${diffHrs}h ${diffMins}m`;
-    }
-    return `${diffHrs}h ${diffMins}m ${diffSecs}s`;
-  };
-
   // Detectar roles simples (Anfitriona, Modelo, Promotora)
   const workerRoleName = (workerProfile?.role || user?.role || "Staff").toLowerCase();
   const isWorkerSimpleRole = workerRoleName.includes("anfitriona") || workerRoleName.includes("promotora") || workerRoleName.includes("modelo");
@@ -1388,20 +1430,7 @@ export default function WorkerDashboard({ user }) {
             </p>
           </div>
 
-          <div className="flex flex-col md:items-end gap-1.5 bg-black/40 border border-white/5 p-4 rounded-2xl backdrop-blur-sm shadow-inner min-w-[240px]">
-            <div className="text-xs text-amber-400 font-bold uppercase tracking-wider">
-              {currentTime.toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' })}
-            </div>
-            <div className="text-2xl font-mono font-bold text-white tracking-widest">
-              {currentTime.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-            </div>
-            <div className="text-xs text-gray-300 font-medium border-t border-white/10 pt-1.5 mt-1.5 w-full md:text-right flex flex-col md:items-end gap-0.5">
-              <span className="text-[9px] text-gray-500 font-bold uppercase tracking-wider">Tiempo para próximo trabajo</span>
-              <span className="flex items-center gap-1 font-semibold text-amber-300">
-                🕒 {getCountdownString()}
-              </span>
-            </div>
-          </div>
+          <WorkerClockCard nextEvent={nextEvent} />
         </div>
       </motion.div>
 

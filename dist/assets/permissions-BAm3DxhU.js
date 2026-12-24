@@ -1,0 +1,1 @@
+const e={admin:{canEdit:!0,canDelete:!0,canCreate:!0,canManageClients:!0},productor:{canEdit:!0,canDelete:!0,canCreate:!0,canManageClients:!1},viewer:{canEdit:!1,canDelete:!1,canCreate:!1,canManageClients:!1},worker:{canEdit:!1,canDelete:!1,canCreate:!1,canManageClients:!1}};export{e as p};

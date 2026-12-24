@@ -116,6 +116,7 @@ export default function EventModal({
     handleSubmit,
     reset,
     setValue,
+    getValues,
     watch,
     formState: { errors }
   } = useForm({
@@ -372,7 +373,7 @@ export default function EventModal({
     const fetchStaff = async () => {
       const { data } = await supabase
         .from("profiles")
-        .select("*")
+        .select("id, name, role, monto_transferencia, email")
         .eq("status", "Activo")
         .neq("email", "admin@laampolleta.tv");
       if (data) setDbStaff(data);
@@ -522,8 +523,213 @@ export default function EventModal({
 
   const prevOpenRef = useRef(false);
   const prevInitialIdRef = useRef(null);
+  const hasInitializedDraftRef = useRef(false);
+  const draftTimerRef = useRef(null);
+  const [draftRestored, setDraftRestored] = useState(false);
 
-  // Sync initial data for edit mode or reset when opening
+  const draftKey = `ampolleta_event_draft_v1_${
+    initialData?.id || (initialData?.duplicateFromId ? `dup_${initialData.duplicateFromId}` : "new")
+  }`;
+
+  const clearDraft = React.useCallback((targetKey = draftKey) => {
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    try {
+      localStorage.removeItem(targetKey);
+      sessionStorage.removeItem("ampolleta_open_event_modal_v1");
+    } catch {
+      // ignore storage errors
+    }
+    setDraftRestored(false);
+  }, [draftKey]);
+
+  const loadCleanInitialData = React.useCallback(() => {
+    hasInitializedDraftRef.current = false;
+    setDraftRestored(false);
+
+    if (initialData && Object.keys(initialData).length > 0) {
+      prevInitialClientRef.current = initialData.client || "";
+      reset({
+        name: initialData.name || "",
+        client: initialData.client || "",
+        date: initialData.date || "",
+        time: initialData.time || "",
+        location: initialData.location || "",
+        requiredStaff: initialData.required_staff || initialData.requiredStaff || 1,
+        description: initialData.description || "",
+        status: initialData.status || "Planificado",
+        staffIds: [],
+        type: initialData.type || "Producción técnica",
+        supervisor_id: initialData.supervisor_id || "",
+        call_time: initialData.call_time || "",
+        setup_time: initialData.setup_time || "",
+        end_time: initialData.end_time || "",
+        priority: initialData.priority || "Media",
+        operational_notes: initialData.operational_notes || "",
+        operational_info_pending: initialData.operational_info_pending || false,
+        attendance_control_enabled: initialData.attendance_control_enabled || false,
+        attendance_require_confirmed: initialData.attendance_require_confirmed !== false,
+        latitude: initialData.latitude !== null && initialData.latitude !== undefined ? String(initialData.latitude) : "",
+        longitude: initialData.longitude !== null && initialData.longitude !== undefined ? String(initialData.longitude) : "",
+        allowed_radius_meters: initialData.allowed_radius_meters !== null && initialData.allowed_radius_meters !== undefined ? initialData.allowed_radius_meters : 300
+      });
+
+      setConsolidateAccountingMonth(
+        initialData.consolidate_accounting_month !== undefined
+          ? initialData.consolidate_accounting_month !== false
+          : true
+      );
+
+      const targetIdForAssignments = initialData?.id || initialData?.duplicateFromId;
+      if (targetIdForAssignments) {
+        supabase
+          .from("event_days")
+          .select("*")
+          .eq("event_id", targetIdForAssignments)
+          .order("date", { ascending: true })
+          .order("start_time", { ascending: true })
+          .then(({ data: daysData }) => {
+            let loadedDays = [];
+            if (daysData && daysData.length > 0) {
+              loadedDays = daysData.map(d => {
+                const startTimeStr = d.start_time ? d.start_time.substring(0, 5) : "10:00";
+                const endTimeStr = d.end_time ? d.end_time.substring(0, 5) : "18:00";
+                return {
+                  id: d.id,
+                  date: d.date,
+                  time: startTimeStr,
+                  end_time: endTimeStr,
+                  ends_next_day: startTimeStr > endTimeStr,
+                  call_time: d.call_time ? d.call_time.substring(0, 5) : "",
+                  setup_time: d.setup_time ? d.setup_time.substring(0, 5) : "",
+                  status: d.status,
+                  notes: d.notes || ""
+                };
+              });
+              if (initialData.isDuplicate) {
+                setDays(loadedDays.map(d => ({ ...d, id: undefined })));
+              } else {
+                setDays(loadedDays);
+              }
+            } else {
+              const initialTime = initialData.time ? initialData.time.substring(0, 5) : "10:00";
+              const initialEndTime = initialData.end_time ? initialData.end_time.substring(0, 5) : "18:00";
+              loadedDays = [{
+                date: initialData.date || "",
+                time: initialTime,
+                end_time: initialEndTime,
+                ends_next_day: initialTime > initialEndTime,
+                call_time: initialData.call_time ? initialData.call_time.substring(0, 5) : "",
+                setup_time: initialData.setup_time ? initialData.setup_time.substring(0, 5) : "",
+                status: initialData.status || "Planificado",
+                notes: ""
+              }];
+              setDays(loadedDays);
+            }
+
+            if (loadedDays[0]) {
+              setValue("date", loadedDays[0].date || "");
+              setValue("time", loadedDays[0].time || "");
+              setValue("ends_next_day", !!loadedDays[0].ends_next_day);
+            }
+
+            supabase
+              .from("event_assignments")
+              .select("staff_id, event_day_id, custom_rate")
+              .eq("event_id", targetIdForAssignments)
+              .then(({ data: assignData }) => {
+                if (assignData) {
+                  setValue("staffIds", [...new Set(assignData.map(a => a.staff_id))]);
+                  const normalRatesMap = {};
+                  const fullRatesMap = {};
+                  const labelRatesMap = {};
+                  const sDays = {};
+
+                  assignData.forEach(a => {
+                    const dayIdx = a.event_day_id
+                      ? loadedDays.findIndex(d => d.id === a.event_day_id)
+                      : (loadedDays.length === 1 ? 0 : -1);
+
+                    if (dayIdx !== -1) {
+                      if (!sDays[a.staff_id]) sDays[a.staff_id] = [];
+                      sDays[a.staff_id].push(dayIdx);
+                    }
+
+                    if (a.custom_rate !== null && a.custom_rate !== undefined) {
+                      const rateStr = String(Math.round(Number(a.custom_rate)));
+                      const group = dayIdx !== -1 ? getShiftRateGroup(loadedDays[dayIdx]) : { type: "normal", key: "normal" };
+                      if (group.type === "full") {
+                        fullRatesMap[a.staff_id] = rateStr;
+                      } else if (group.type === "custom") {
+                        if (!labelRatesMap[a.staff_id]) labelRatesMap[a.staff_id] = {};
+                        labelRatesMap[a.staff_id][group.key] = rateStr;
+                      } else {
+                        normalRatesMap[a.staff_id] = rateStr;
+                      }
+                    }
+                  });
+
+                  setCustomRates(normalRatesMap);
+                  setFullDayRates(fullRatesMap);
+                  setCustomLabelRates(labelRatesMap);
+                  setStaffDays(sDays);
+                }
+                hasInitializedDraftRef.current = true;
+              });
+          });
+      } else {
+        hasInitializedDraftRef.current = true;
+      }
+    } else {
+      prevInitialClientRef.current = "";
+      setCustomRates({});
+      setFullDayRates({});
+      setCustomLabelRates({});
+      setStaffDays({});
+      setConsolidateAccountingMonth(true);
+      const defaultDay = {
+        date: "",
+        time: "10:00",
+        end_time: "18:00",
+        ends_next_day: false,
+        call_time: "",
+        setup_time: "",
+        status: "Planificado",
+        notes: ""
+      };
+      setDays([defaultDay]);
+      reset({
+        name: "",
+        client: "",
+        date: "",
+        time: "",
+        location: "",
+        requiredStaff: 1,
+        description: "",
+        status: "Planificado",
+        staffIds: [],
+        type: "Producción técnica",
+        supervisor_id: "",
+        call_time: "",
+        setup_time: "",
+        end_time: "",
+        priority: "Media",
+        operational_notes: "",
+        operational_info_pending: false,
+        attendance_control_enabled: false,
+        attendance_require_confirmed: true,
+        latitude: "",
+        longitude: "",
+        allowed_radius_meters: 300,
+        ends_next_day: false
+      });
+      hasInitializedDraftRef.current = true;
+    }
+  }, [initialData, reset, setValue]);
+
+  // Sync initial data (or restore local draft) when opening
   useEffect(() => {
     if (isOpen) {
       const initialId = initialData?.id || initialData?.duplicateFromId || null;
@@ -539,187 +745,107 @@ export default function EventModal({
         setShowOnlyAvailable(false);
         setIsSubmittingForm(false);
 
-        if (initialData && Object.keys(initialData).length > 0) {
-          prevInitialClientRef.current = initialData.client || "";
-          reset({
-            name: initialData.name || "",
-            client: initialData.client || "",
-            date: initialData.date || "",
-            time: initialData.time || "",
-            location: initialData.location || "",
-            requiredStaff: initialData.required_staff || initialData.requiredStaff || 1,
-            description: initialData.description || "",
-            status: initialData.status || "Planificado",
-            staffIds: [],
-            type: initialData.type || "Producción técnica",
-            supervisor_id: initialData.supervisor_id || "",
-            call_time: initialData.call_time || "",
-            setup_time: initialData.setup_time || "",
-            end_time: initialData.end_time || "",
-            priority: initialData.priority || "Media",
-            operational_notes: initialData.operational_notes || "",
-            operational_info_pending: initialData.operational_info_pending || false,
-            attendance_control_enabled: initialData.attendance_control_enabled || false,
-            attendance_require_confirmed: initialData.attendance_require_confirmed !== false,
-            latitude: initialData.latitude !== null && initialData.latitude !== undefined ? String(initialData.latitude) : "",
-            longitude: initialData.longitude !== null && initialData.longitude !== undefined ? String(initialData.longitude) : "",
-            allowed_radius_meters: initialData.allowed_radius_meters !== null && initialData.allowed_radius_meters !== undefined ? initialData.allowed_radius_meters : 300
-          });
-
-          setConsolidateAccountingMonth(
-            initialData.consolidate_accounting_month !== undefined
-              ? initialData.consolidate_accounting_month !== false
-              : true
-          );
-
-          const targetIdForAssignments = initialData?.id || initialData?.duplicateFromId;
-          if (targetIdForAssignments) {
-            supabase
-              .from("event_days")
-              .select("*")
-              .eq("event_id", targetIdForAssignments)
-              .order("date", { ascending: true })
-              .order("start_time", { ascending: true })
-              .then(({ data: daysData }) => {
-                let loadedDays = [];
-                if (daysData && daysData.length > 0) {
-                  loadedDays = daysData.map(d => {
-                    const startTimeStr = d.start_time ? d.start_time.substring(0, 5) : "10:00";
-                    const endTimeStr = d.end_time ? d.end_time.substring(0, 5) : "18:00";
-                    return {
-                      id: d.id,
-                      date: d.date,
-                      time: startTimeStr,
-                      end_time: endTimeStr,
-                      ends_next_day: startTimeStr > endTimeStr,
-                      call_time: d.call_time ? d.call_time.substring(0, 5) : "",
-                      setup_time: d.setup_time ? d.setup_time.substring(0, 5) : "",
-                      status: d.status,
-                      notes: d.notes || ""
-                    };
-                  });
-                  if (initialData.isDuplicate) {
-                    setDays(loadedDays.map(d => ({ ...d, id: undefined })));
-                  } else {
-                    setDays(loadedDays);
-                  }
-                } else {
-                  const initialTime = initialData.time ? initialData.time.substring(0, 5) : "10:00";
-                  const initialEndTime = initialData.end_time ? initialData.end_time.substring(0, 5) : "18:00";
-                  loadedDays = [{
-                    date: initialData.date || "",
-                    time: initialTime,
-                    end_time: initialEndTime,
-                    ends_next_day: initialTime > initialEndTime,
-                    call_time: initialData.call_time ? initialData.call_time.substring(0, 5) : "",
-                    setup_time: initialData.setup_time ? initialData.setup_time.substring(0, 5) : "",
-                    status: initialData.status || "Planificado",
-                    notes: ""
-                  }];
-                  setDays(loadedDays);
-                }
-
-                if (loadedDays[0]) {
-                  setValue("date", loadedDays[0].date || "");
-                  setValue("time", loadedDays[0].time || "");
-                  setValue("ends_next_day", !!loadedDays[0].ends_next_day);
-                }
-
-                supabase
-                  .from("event_assignments")
-                  .select("staff_id, event_day_id, custom_rate")
-                  .eq("event_id", targetIdForAssignments)
-                  .then(({ data: assignData }) => {
-                    if (assignData) {
-                      setValue("staffIds", [...new Set(assignData.map(a => a.staff_id))]);
-                      const normalRatesMap = {};
-                      const fullRatesMap = {};
-                      const labelRatesMap = {};
-                      const sDays = {};
-
-                      assignData.forEach(a => {
-                        const dayIdx = a.event_day_id
-                          ? loadedDays.findIndex(d => d.id === a.event_day_id)
-                          : (loadedDays.length === 1 ? 0 : -1);
-
-                        if (dayIdx !== -1) {
-                          if (!sDays[a.staff_id]) sDays[a.staff_id] = [];
-                          sDays[a.staff_id].push(dayIdx);
-                        }
-
-                        if (a.custom_rate !== null && a.custom_rate !== undefined) {
-                          const rateStr = String(Math.round(Number(a.custom_rate)));
-                          const group = dayIdx !== -1 ? getShiftRateGroup(loadedDays[dayIdx]) : { type: "normal", key: "normal" };
-                          if (group.type === "full") {
-                            fullRatesMap[a.staff_id] = rateStr;
-                          } else if (group.type === "custom") {
-                            if (!labelRatesMap[a.staff_id]) labelRatesMap[a.staff_id] = {};
-                            labelRatesMap[a.staff_id][group.key] = rateStr;
-                          } else {
-                            normalRatesMap[a.staff_id] = rateStr;
-                          }
-                        }
-                      });
-
-                      setCustomRates(normalRatesMap);
-                      setFullDayRates(fullRatesMap);
-                      setCustomLabelRates(labelRatesMap);
-                      setStaffDays(sDays);
-                    }
-                  });
-              });
+        let restored = false;
+        try {
+          const rawDraft = localStorage.getItem(draftKey);
+          if (rawDraft) {
+            const parsed = JSON.parse(rawDraft);
+            const isRecent = parsed?.savedAt && Date.now() - parsed.savedAt < 24 * 60 * 60 * 1000;
+            if (isRecent && parsed?.formValues) {
+              prevInitialClientRef.current = parsed.formValues.client || "";
+              reset(parsed.formValues);
+              if (Array.isArray(parsed.days) && parsed.days.length > 0) setDays(parsed.days);
+              if (parsed.staffDays) setStaffDays(parsed.staffDays);
+              if (parsed.customRates) setCustomRates(parsed.customRates);
+              if (parsed.fullDayRates) setFullDayRates(parsed.fullDayRates);
+              if (parsed.customLabelRates) setCustomLabelRates(parsed.customLabelRates);
+              if (parsed.consolidateAccountingMonth !== undefined) {
+                setConsolidateAccountingMonth(parsed.consolidateAccountingMonth !== false);
+              }
+              setDraftRestored(true);
+              hasInitializedDraftRef.current = true;
+              restored = true;
+            }
           }
-        } else {
-          prevInitialClientRef.current = "";
-          setCustomRates({});
-          setFullDayRates({});
-          setCustomLabelRates({});
-          setStaffDays({});
-          setConsolidateAccountingMonth(true);
-          const defaultDay = {
-            date: "",
-            time: "10:00",
-            end_time: "18:00",
-            ends_next_day: false,
-            call_time: "",
-            setup_time: "",
-            status: "Planificado",
-            notes: ""
-          };
-          setDays([defaultDay]);
-          reset({
-            name: "",
-            client: "",
-            date: "",
-            time: "",
-            location: "",
-            requiredStaff: 1,
-            description: "",
-            status: "Planificado",
-            staffIds: [],
-            type: "Producción técnica",
-            supervisor_id: "",
-            call_time: "",
-            setup_time: "",
-            end_time: "",
-            priority: "Media",
-            operational_notes: "",
-            operational_info_pending: false,
-            attendance_control_enabled: false,
-            attendance_require_confirmed: true,
-            latitude: "",
-            longitude: "",
-            allowed_radius_meters: 300,
-            ends_next_day: false
-          });
+        } catch {
+          // ignore corrupted drafts
+        }
+
+        if (!restored) {
+          loadCleanInitialData();
         }
       }
     }
     prevOpenRef.current = isOpen;
     if (!isOpen) {
       prevInitialIdRef.current = null;
+      hasInitializedDraftRef.current = false;
     }
-  }, [isOpen, initialData?.id, initialData?.duplicateFromId, reset, setValue]);
+  }, [isOpen, initialData?.id, initialData?.duplicateFromId, draftKey, loadCleanInitialData, reset]);
+
+  const scheduleDraftSave = React.useCallback(() => {
+    if (!isOpen || !hasInitializedDraftRef.current) return;
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = setTimeout(() => {
+      try {
+        const formValues = getValues();
+        const hasContent =
+          Boolean(initialData?.id || initialData?.duplicateFromId) ||
+          Boolean(formValues.name?.trim() || formValues.client?.trim() || formValues.location?.trim()) ||
+          days.length > 1 ||
+          Boolean(days[0]?.date) ||
+          Object.keys(staffDays).length > 0;
+
+        if (!hasContent) return;
+
+        localStorage.setItem(
+          draftKey,
+          JSON.stringify({
+            savedAt: Date.now(),
+            formValues,
+            days,
+            staffDays,
+            customRates,
+            fullDayRates,
+            customLabelRates,
+            consolidateAccountingMonth
+          })
+        );
+        sessionStorage.setItem(
+          "ampolleta_open_event_modal_v1",
+          JSON.stringify({
+            draftKey,
+            snapshot: initialData || null
+          })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 350);
+  }, [isOpen, draftKey, initialData, getValues, days, staffDays, customRates, fullDayRates, customLabelRates, consolidateAccountingMonth]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const subscription = watch(() => {
+      scheduleDraftSave();
+    });
+    return () => subscription.unsubscribe();
+  }, [isOpen, watch, scheduleDraftSave]);
+
+  useEffect(() => {
+    scheduleDraftSave();
+  }, [days, staffDays, customRates, fullDayRates, customLabelRates, consolidateAccountingMonth, scheduleDraftSave]);
+
+  useEffect(() => {
+    return () => {
+      if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    };
+  }, []);
+
+  const handleExplicitClose = () => {
+    clearDraft();
+    onClose();
+  };
 
   const onSubmitForm = async (data) => {
     for (let i = 0; i < days.length; i++) {
@@ -790,6 +916,7 @@ export default function EventModal({
     setIsSubmittingForm(true);
     try {
       await onSubmit(eventData);
+      clearDraft();
       onClose();
     } catch (err) {
       console.error("❌ [SUBMIT TRANSACTION ERROR] - Error al guardar evento:", err);
@@ -954,13 +1081,29 @@ export default function EventModal({
 
                     <button
                       type="button"
-                      onClick={onClose}
+                      onClick={handleExplicitClose}
                       className="text-gray-400 hover:text-white transition-colors p-1.5 bg-white/5 rounded-full hover:bg-white/10 shrink-0"
                       aria-label="Cerrar modal"
                     >
                       <X className="w-5 h-5" />
                     </button>
                   </div>
+
+                  {draftRestored && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                      <span>📝 Borrador recuperado automáticamente para que no pierdas tus cambios.</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearDraft();
+                          loadCleanInitialData();
+                        }}
+                        className="font-bold text-amber-300 hover:text-white underline shrink-0"
+                      >
+                        Descartar borrador
+                      </button>
+                    </div>
+                  )}
 
                   {/* Section Tabs */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
@@ -2193,7 +2336,7 @@ export default function EventModal({
                   </div>
 
                   <div className="flex items-center gap-3 ml-auto">
-                    <Button type="button" variant="secondary" onClick={onClose} disabled={isSubmittingForm}>
+                    <Button type="button" variant="secondary" onClick={handleExplicitClose} disabled={isSubmittingForm}>
                       Cancelar
                     </Button>
                     <Button type="submit" variant="primary" disabled={isSubmittingForm}>

@@ -14,6 +14,7 @@ import { useEffect, useRef } from "react";
  */
 export function useSmartPolling(callback, intervalMs = 4000, enabled = true) {
   const savedCallback = useRef(callback);
+  const lastExecutedAtRef = useRef(0);
 
   useEffect(() => {
     savedCallback.current = callback;
@@ -24,8 +25,13 @@ export function useSmartPolling(callback, intervalMs = 4000, enabled = true) {
 
     let intervalId = null;
 
-    const executeCallback = () => {
+    const executeCallback = (minGapMs = 0) => {
       if (document.visibilityState === "visible") {
+        const now = Date.now();
+        if (minGapMs > 0 && now - lastExecutedAtRef.current < minGapMs) {
+          return;
+        }
+        lastExecutedAtRef.current = now;
         try {
           savedCallback.current?.();
         } catch (err) {
@@ -36,7 +42,7 @@ export function useSmartPolling(callback, intervalMs = 4000, enabled = true) {
 
     const startPolling = () => {
       if (intervalId) clearInterval(intervalId);
-      intervalId = setInterval(executeCallback, intervalMs);
+      intervalId = setInterval(() => executeCallback(0), intervalMs);
     };
 
     const stopPolling = () => {
@@ -48,8 +54,8 @@ export function useSmartPolling(callback, intervalMs = 4000, enabled = true) {
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === "visible") {
-        // Al volver a la pestaña, refrescar al instante y reiniciar el temporizador
-        executeCallback();
+        // Cooldown de 3s para evitar doble disparo simultáneo entre 'focus' y 'visibilitychange'
+        executeCallback(3000);
         startPolling();
       } else {
         // En segundo plano, detener el polling para ahorrar batería, ancho de banda y peticiones

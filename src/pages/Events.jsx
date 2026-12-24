@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { supabase } from "../lib/supabase.js";
+import { supabase, fetchAllPages } from "../lib/supabase.js";
 import EventToolbar from "../components/EventToolbar.jsx";
 import EventModal from "../components/EventModal.jsx";
 import EventDetails, { isAssignmentConfirmed } from "../components/EventDetails.jsx";
@@ -18,8 +18,29 @@ export default function Events({ user }) {
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("");
-  const [isModalOpen, setModalOpen] = useState(false);
-  const [editingEvent, setEditingEvent] = useState(null);
+  const [isModalOpen, setModalOpen] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem("ampolleta_open_event_modal_v1");
+      if (!saved) return false;
+      const parsed = JSON.parse(saved);
+      return Boolean(parsed?.draftKey && localStorage.getItem(parsed.draftKey));
+    } catch {
+      return false;
+    }
+  });
+  const [editingEvent, setEditingEvent] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem("ampolleta_open_event_modal_v1");
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      if (parsed?.draftKey && localStorage.getItem(parsed.draftKey)) {
+        return parsed.snapshot || null;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState(null);
   const [isClientModalOpen, setIsClientModalOpen] = useState(false);
@@ -59,6 +80,11 @@ export default function Events({ user }) {
   };
 
   const closeModal = () => {
+    try {
+      sessionStorage.removeItem("ampolleta_open_event_modal_v1");
+    } catch {
+      // ignore storage errors
+    }
     setModalOpen(false);
     setEditingEvent(null);
   };
@@ -67,10 +93,10 @@ export default function Events({ user }) {
     if (!silent) setIsLoading(true);
     try {
       const [eventsRes, daysRes, assignsRes, logsRes] = await Promise.all([
-        supabase.from('events').select('*').order('date', { ascending: true }),
-        supabase.from('event_days').select('id, event_id, date, status'),
-        supabase.from('event_assignments').select('id, event_id, event_day_id, staff_id, status'),
-        supabase.from('event_attendance_logs').select('assignment_id, event_id, event_day_id, worker_id, is_complete')
+        fetchAllPages(() => supabase.from('events').select('*').order('date', { ascending: true })),
+        fetchAllPages(() => supabase.from('event_days').select('id, event_id, date, status').order('id', { ascending: true })),
+        fetchAllPages(() => supabase.from('event_assignments').select('id, event_id, event_day_id, staff_id, status').order('id', { ascending: true })),
+        fetchAllPages(() => supabase.from('event_attendance_logs').select('assignment_id, event_id, event_day_id, worker_id, is_complete').order('id', { ascending: true }))
       ]);
 
       const eventsData = eventsRes.data || [];
@@ -141,8 +167,8 @@ export default function Events({ user }) {
     fetchEvents();
   }, []);
 
-  // Smart Short-Polling: sincroniza listado de eventos cada 6 segundos cuando no hay modales abiertos (0 conexiones Realtime)
-  useSmartPolling(() => fetchEvents(true), 6000, !isModalOpen && !isClientModalOpen && !detailsOpen);
+  // Smart Short-Polling: sincroniza listado de eventos cada 25 segundos cuando no hay modales abiertos (0 conexiones Realtime)
+  useSmartPolling(() => fetchEvents(true), 25000, !isModalOpen && !isClientModalOpen && !detailsOpen);
 
   const handleSubmit = async (eventData) => {
     if (eventData.id && !rolePermissions.canEdit) {

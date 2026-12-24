@@ -141,7 +141,7 @@ export default function SessionTimeout() {
       clearTimers();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, inactivityLimit]);
+  }, [user?.id, inactivityLimit]);
 
   // Toast auto‑dismiss after 5 seconds
   useEffect(() => {
